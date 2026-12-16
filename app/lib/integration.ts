@@ -36,7 +36,7 @@ export async function connectionStatus(env:any,db:D1Database){
  const saved=await savedConnection(env,db);
  if(saved?.key)return {configured:true,provider:'gemini',model:saved.model||env.AI_MODEL||null,models:saved.models?.length?saved.models:(saved.model?[saved.model]:[]),fallbackModels:saved.fallbackModels||[],checkedAt:saved.checkedAt||null,source:'secure_connection'};
  if(env.GEMINI_API_KEY)return {configured:true,provider:'gemini',model:env.AI_MODEL||null,checkedAt:null,source:'cloudflare_secret'};
- if(env.OPENAI_API_KEY)return {configured:true,provider:'openai',model:env.AI_MODEL||null,checkedAt:null,source:'cloudflare_secret'};
+ if(env.OPENAI_API_KEY)return {configured:false,provider:'openai',model:env.AI_MODEL||null,checkedAt:null,source:'cloudflare_secret',reason:'An OpenAI key is present, but complete Part 1, Part 2 and Part 3 audio assessments currently require a Gemini API key. Connect Gemini in AI Connection & Diagnostics.'};
  return {configured:false,provider:null,model:null,checkedAt:null,source:'missing',reason:saved?.unavailable||'This Cloudflare environment has no saved Gemini connection or GEMINI_API_KEY Secret. A prior separate deployment does not automatically transfer its encrypted key.'};
 }
 export async function listGeminiModels(key:string):Promise<string[]>{
