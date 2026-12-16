@@ -217,6 +217,22 @@ export default function Workspace(){
    setTranscript(report.feedback.transcript||group.map(q=>source[q.id].transcript).join('\n'));
    setInterim('');
    notify('Complete Part '+part+' assessment ready. Read your feedback before continuing.');
+   // Automatically publish the combined result as soon as Part 3 is assessed.
+   // The signed receipts are already populated above; no extra hidden click is required.
+   if(part===3&&[1,2].every(p=>!!partReports[p])){
+    const receipts=session.list.map(q=>partReceipts.current[q.id]).filter(Boolean);
+    if(session.kind==='free'){
+     const result=await api('practice-result',{sessionId:session.sessionId,receipts,questionIds:session.list.map(q=>q.id),...(activeBook?{bookNumber:activeBook.number,bookMode}:{})});
+     setPracticeResult(result);
+     if(activeBook)await refresh();
+     setModal('free-complete');
+    }else{
+     const next=await api('complete-stage',{sessionId:session.sessionId,receipts});
+     setData({...next,attempts:[...volatile.current.attempts,...next.attempts],saved:volatile.current.saved??next.saved});
+     setPracticeResult(next.stageResult||null);
+     setModal('complete');
+    }
+   }
   }catch(e){setAssessmentError((e as Error).message);notify((e as Error).message)}
   finally{setBusy(false)}
  }
