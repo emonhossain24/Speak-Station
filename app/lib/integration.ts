@@ -33,6 +33,7 @@ export async function aiConfiguration(env:any,db:D1Database){
  const selected=String(prefs.get('gemini_model')||'');
  if(saved?.key)return {...env,AI_PROVIDER:'gemini',GEMINI_API_KEY:saved.key,AI_MODEL:saved.model||selected||env.AI_MODEL,AI_FALLBACK_MODELS:(saved.fallbackModels||[]).filter(model=>model!==(saved.model||selected))};
  if(env.GEMINI_API_KEY)return {...env,AI_PROVIDER:'gemini',AI_MODEL:selected||env.AI_MODEL,AI_FALLBACK_MODELS:parseModelList(prefs.get('gemini_models'),selected)};
+ if(env.OPENAI_API_KEY)return {...env,AI_PROVIDER:'openai',AI_MODEL:env.OPENAI_MODEL||'gpt-4.1-mini'};
  return env;
 }
 function parseModelList(value:unknown,selected:string):string[]{try{const parsed=JSON.parse(String(value||'[]'));return Array.isArray(parsed)?parsed.filter((item:any)=>typeof item==='string'&&item!==selected):[]}catch{return [];}}
