@@ -206,6 +206,10 @@ try{
   // the learner must not need a second hidden "View final result" click.
   await page.locator('.modal[role="dialog"] .practice-result').waitFor({state:'visible'});
   assert((await page.locator('.modal[role="dialog"] .practice-result').innerText()).includes('6.0 / 9'));
+  const finalModalCopy=await page.locator('.modal[role="dialog"]').innerText();
+  assert(!finalModalCopy.includes('AI-based practice estimate. Transcription and scoring can be wrong'), 'practice estimate disclaimer is absent from final result');
+  assert(!finalModalCopy.includes('Your feedback and transcripts stay in this tab only'), 'tab-only feedback notice is absent from final result');
+  assert(!finalModalCopy.includes('unofficial AI practice estimates'), 'no duplicate unofficial estimate warning remains');
   for(const part of [1,2,3])assert.equal(assessmentCalls[part],1,'no repeated Part '+part+' assessment');
   await capture('complete-three-part-mock');
  });
