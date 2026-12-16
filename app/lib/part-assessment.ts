@@ -27,23 +27,37 @@ Use the EXACT questionId supplied immediately before that question's audio. The 
   body:JSON.stringify({systemInstruction:{parts:[{text:instructions}]},contents:[{role:'user',parts}],generationConfig:{responseMimeType:'application/json',temperature:0.15,maxOutputTokens:9000}}),
   signal:AbortSignal.timeout(110000)
  });
- const res=await fetchWithProviderRetry(send,2);
- if(!res.ok)throw await providerFailure(res,'Gemini');
- const parsed:any=await res.json();
- const raw=parsed.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('')||'';
- if(!raw.trim())throw new Error('The assessment service returned no feedback. Please retry without losing your recordings.');
- const response=JSON.parse(raw.replace(/^\`\`\`json\s*|\s*\`\`\`$/g,''));
- const questionFeedback=normalizePartQuestionReviews(response.questionFeedback,answers.map(a=>({question:a.question,transcript:a.transcript})));
- const result=feedbackSchema.parse(response);
- // The examiner receives the actual audio for every answer. Do not invalidate
- // acoustic evidence merely because browser speech recognition produced a short
- // or empty transcript. Keep a criterion only when the audio examiner supplied
- // a score with supporting evidence.
- for(const c of Object.values(result.criteria)){
-  if(c.score!==null)c.score=c.evidence.length?Math.round(c.score*2)/2:null;
+ const generate=async()=>{
+  const res=await fetchWithProviderRetry(send,2);
+  if(!res.ok)throw await providerFailure(res,'Gemini');
+  const parsed:any=await res.json();
+  const raw=parsed.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('')||'';
+  if(!raw.trim())throw new Error('The assessment service returned no feedback. Please retry without losing your recordings.');
+  const response=JSON.parse(raw.replace(/^\`\`\`json\s*|\s*\`\`\`$/g,''));
+  const questionFeedback=normalizePartQuestionReviews(response.questionFeedback,answers.map(a=>({question:a.question,transcript:a.transcript})));
+  const result=feedbackSchema.parse(response);
+  // The examiner receives the actual audio for every answer. Do not invalidate
+  // acoustic evidence merely because browser speech recognition produced a short
+  // or empty transcript. Keep a criterion only when the audio examiner supplied
+  // a score with supporting evidence.
+  for(const c of Object.values(result.criteria)){
+   if(c.score!==null)c.score=c.evidence.length?Math.round(c.score*2)/2:null;
+  }
+  result.correctedAnswer=result.correctedAnswer.replace(/\s*\[([^\]]*)\]/g,(value,label)=>/^(unclear|non-English speech|inaudible)$/i.test(label)?value:'').trim();
+  result.overall=estimatedBand(result);
+  const cleanse=(v:any):any=>typeof v==='string'?v.replace(/[\u0980-\u09ff]+/g,'[non-English speech]'):Array.isArray(v)?v.map(cleanse):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,cleanse(x)])):v;
+  return {...cleanse(result),questionFeedback:cleanse(questionFeedback),provider:'gemini'};
+ };
+ // A transient network timeout or malformed/incomplete model response should
+ // recover automatically. Keep the original audio and issue only one full
+ // regeneration; quota, authentication and permission errors are not retried.
+ for(let attempt=0;attempt<2;attempt++){
+  try{return await generate();}
+  catch(error){
+   const retryable=error instanceof SyntaxError||error instanceof TypeError||(error instanceof Error&&(['TimeoutError','AbortError'].includes(error.name)||error.message.includes('returned no feedback')))||(!!error&&typeof error==='object'&&(error as any).name==='ZodError');
+   if(!retryable||attempt===1)throw error;
+   await new Promise(resolve=>setTimeout(resolve,1200));
+  }
  }
- result.correctedAnswer=result.correctedAnswer.replace(/\s*\[([^\]]*)\]/g,(value,label)=>/^(unclear|non-English speech|inaudible)$/i.test(label)?value:'').trim();
- result.overall=estimatedBand(result);
- const cleanse=(v:any):any=>typeof v==='string'?v.replace(/[\u0980-\u09ff]+/g,'[non-English speech]'):Array.isArray(v)?v.map(cleanse):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,cleanse(x)])):v;
- return {...cleanse(result),questionFeedback:cleanse(questionFeedback),provider:'gemini'};
+ throw new Error('The assessment could not finish. Your recordings are still available; please try again.');
 }

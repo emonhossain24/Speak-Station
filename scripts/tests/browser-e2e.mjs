@@ -91,6 +91,10 @@ try{
   await page.locator('#home').waitFor({state:'visible',timeout:30000});
   await page.locator('.profile-trigger').waitFor();
   assert(await page.getByText('Speak Station',{exact:true}).count()>0);
+  const pageCopy=await page.locator('body').innerText();
+  assert(!pageCopy.includes('AI-based practice estimate. Transcription and scoring can be wrong'), 'outdated IELTS disclaimer is removed');
+  assert(!pageCopy.includes('Your feedback and transcripts stay in this tab only'), 'tab-only transcript notice is removed');
+  assert.equal(await page.locator('.announcement-banner').count(),0,'transcription announcement is not shown to learners');
  });
  await verify('Normal Google learner never sees owner controls and cannot call admin API',async()=>{
   assert.equal(await page.locator('.owner-bar').count(),0,'owner bar is absent from normal learner DOM');
@@ -202,6 +206,10 @@ try{
   // the learner must not need a second hidden "View final result" click.
   await page.locator('.modal[role="dialog"] .practice-result').waitFor({state:'visible'});
   assert((await page.locator('.modal[role="dialog"] .practice-result').innerText()).includes('6.0 / 9'));
+  const finalModalCopy=await page.locator('.modal[role="dialog"]').innerText();
+  assert(!finalModalCopy.includes('AI-based practice estimate. Transcription and scoring can be wrong'), 'practice estimate disclaimer is absent from final result');
+  assert(!finalModalCopy.includes('Your feedback and transcripts stay in this tab only'), 'tab-only feedback notice is absent from final result');
+  assert(!finalModalCopy.includes('unofficial AI practice estimates'), 'no duplicate unofficial estimate warning remains');
   for(const part of [1,2,3])assert.equal(assessmentCalls[part],1,'no repeated Part '+part+' assessment');
   await capture('complete-three-part-mock');
  });
