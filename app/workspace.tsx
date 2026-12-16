@@ -217,22 +217,8 @@ export default function Workspace(){
    setTranscript(report.feedback.transcript||group.map(q=>source[q.id].transcript).join('\n'));
    setInterim('');
    notify('Complete Part '+part+' assessment ready. Read your feedback before continuing.');
-   // Automatically publish the combined result as soon as Part 3 is assessed.
-   // The signed receipts are already populated above; no extra hidden click is required.
-   if(part===3&&[1,2].every(p=>!!partReports[p])){
-    const receipts=session.list.map(q=>partReceipts.current[q.id]).filter(Boolean);
-    if(session.kind==='free'){
-     const result=await api('practice-result',{sessionId:session.sessionId,receipts,questionIds:session.list.map(q=>q.id),...(activeBook?{bookNumber:activeBook.number,bookMode}:{})});
-     setPracticeResult(result);
-     if(activeBook)await refresh();
-     setModal('free-complete');
-    }else{
-     const next=await api('complete-stage',{sessionId:session.sessionId,receipts});
-     setData({...next,attempts:[...volatile.current.attempts,...next.attempts],saved:volatile.current.saved??next.saved});
-     setPracticeResult(next.stageResult||null);
-     setModal('complete');
-    }
-   }
+   // Finalize from signed receipts rather than React state timing.
+   if(part===3&&session.list.every(q=>!!partReceipts.current[q.id]))await finalizeSpeakingSession();
   }catch(e){setAssessmentError((e as Error).message);notify((e as Error).message)}
   finally{setBusy(false)}
  }
@@ -288,6 +274,23 @@ export default function Workspace(){
 
  async function reviewAttempt(){const attempt=data.attempts.find((a:any)=>a.id===attemptId);if(!attempt?.receipt){notify('Record this answer again to use the current progress-only assessment.');return}try{const result=await api('review-attempt',{receipt:attempt.receipt});rememberAttempt({...attempt,receipt:result.receipt,reviewed:1});notify('Feedback reviewed. You can continue to the next question.')}catch(e){notify((e as Error).message)}}
  const sessionReceipts=()=>session?.list.map(q=>partReceipts.current[q.id]).filter(Boolean)||[];
+ async function finalizeSpeakingSession(){
+  if(!session)throw new Error('The speaking session is no longer active. Start a new session and try again.');
+  const receipts=sessionReceipts();
+  if(receipts.length!==session.list.length)throw new Error('One or more Part assessments are missing. Complete Part 1, Part 2 and Part 3 before viewing the final result.');
+  if(session.kind==='free'){
+   const result=await api('practice-result',{sessionId:session.sessionId,receipts,questionIds:session.list.map(q=>q.id),bookNumber:activeBook?.number??session.day,bookMode});
+   setPracticeResult(result);
+   await refresh();
+   setModal('free-complete');
+  }else{
+   const next=await api('complete-stage',{sessionId:session.sessionId,receipts});
+   setData({...next,attempts:[...volatile.current.attempts,...next.attempts],saved:volatile.current.saved??next.saved});
+   setPracticeResult(next.stageResult||null);
+   setModal('complete');
+  }
+ }
+
  async function nextQuestion(){
   if(!session||busy||recording)return;
   const current=session.list[qindex];
@@ -318,18 +321,15 @@ export default function Workspace(){
    return;
   }
   if(![1,2,3].every(p=>partReports[p])){notify('Complete all three speaking parts before the final result.');return}
-  if(session.kind==='free'){
-   setBusy(true);
-   try{
-    setPracticeResult(await api('practice-result',{sessionId:session.sessionId,receipts:sessionReceipts(),questionIds:session.list.map(q=>q.id),...(activeBook?{bookNumber:activeBook.number,bookMode}:{})}));
-    if(activeBook)await refresh();
-    setModal('free-complete');
-   }catch(e){setAssessmentError((e as Error).message);notify((e as Error).message)}
-   finally{setBusy(false)}
-  }else await completeStage();
+  await completeStage();
  }
 
- async function completeStage(){setBusy(true);try{const next=await api('complete-stage',{sessionId:session?.sessionId,receipts:sessionReceipts()});setData({...next,attempts:[...volatile.current.attempts,...next.attempts],saved:volatile.current.saved??next.saved});setPracticeResult(next.stageResult||null);setModal('complete')}catch(e){setAssessmentError((e as Error).message);notify((e as Error).message)}finally{setBusy(false)}}
+ async function completeStage(){
+  setBusy(true);
+  try{await finalizeSpeakingSession()}
+  catch(e){setAssessmentError((e as Error).message);notify((e as Error).message)}
+  finally{setBusy(false)}
+ }
  function showSample(){if(recording){notify('Finish your recording before opening sample feedback.');return}const book=books.find(b=>b.questions.some(q=>q.id===initialQuestions[0].id))||books[0];if(book){setActiveBook(book);setBookMode('practice');setSession({kind:'free',day:book.number,list:book.questions});setQindex(Math.max(0,book.questions.findIndex(q=>q.id===initialQuestions[0].id)))}reset(initialQuestions[0]);setFeedback(sampleFeedback);setFeedbackTab('overview');setAttemptId('');setTranscript('I am living in Dhaka since five years. I like my hometown because it is very good. There are many things. I like it.');original.current='';setSelected(initialQuestions[0]);navigate('practice');requestAnimationFrame(()=>requestAnimationFrame(()=>document.getElementById('feedback-report')?.scrollIntoView({behavior:'smooth'})))}
  async function loadAttempt(a:any){if(recording)return;const q=bank.find(q=>q.id===a.question_id)||initialQuestions[0];const book=books.find(b=>b.questions.some(item=>item.id===q.id))||books.find(b=>b.topic===q.topic)||books[0];if(book){setActiveBook(book);setBookMode('practice');setSession({kind:'free',day:book.number,list:book.questions});setQindex(Math.max(0,book.questions.findIndex(item=>item.id===q.id)))}reset(q);setAttemptId(a.id);setTranscript(a.transcript.replace(/[\u0980-\u09ff]+(?:[ \t]+[\u0980-\u09ff]+)*/g,'[non-English speech]'));original.current=a.transcript;setElapsed(a.duration);setAudioUrl(a.audio_key?`/api/audio/${a.id}`:'');setFeedback(a.feedback);setFeedbackTab('overview');navigate('practice')}
  async function retryEvaluation(a:any){setBusy(true);try{const r=await api('evaluate',{id:a.id});await refresh();loadAttempt({...a,feedback:r.feedback})}catch(e){notify((e as Error).message)}finally{setBusy(false)}}
@@ -393,7 +393,7 @@ export default function Workspace(){
    <div className="personal-notes"><label htmlFor="notes">Your private notes <span>Optional · not assessment evidence</span></label><textarea id="notes" value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Notice a recognition error? Note the correction here. Your original transcript stays unchanged."/><button className="text-link" disabled={!notes} onClick={()=>download(`speaking-notes-${selected.id}.txt`,notes)}>Download notes <Download size={13}/></button></div>
    <div className="feedback-empty"><Sparkles size={18}/><div><strong>Understand the “why” behind every correction.</strong><p>Sentence fixes, missing ideas and better expressions.</p><button className="text-link" onClick={()=>notify("Complete the current part to receive your AI assessment.")}>Understand assessment <ArrowRight size={13}/></button></div></div></section><aside className="session-side-panel" data-cms-skip><div className="side-panel-heading"><h3>Part {selected.part} · Questions</h3><span>{session?.list.filter(q=>q.part===selected.part&&answered(q.id)).length||0} recorded</span></div><div className="side-question-list">{session?.list.filter(q=>q.part===selected.part).map((q,index)=>{const nextIndex=session!.list.indexOf(q);return <button key={q.id} type="button" className={q.id===selected.id?'current':''} disabled={recording||nextIndex>qindex||!!partReports[q.part]} onClick={()=>{setQindex(nextIndex);reset(q)}}><span className="side-question-count">{index+1}</span><span className="side-question-text">{q.text}</span><span className="side-question-state">{answered(q.id)?'Answered':selected.id===q.id&&audio?'Ready':'Pending'}</span></button>})}</div><div className="side-feedback"><h4>Assessment checklist</h4><p>All recorded answers in this part are reviewed together by AI. Your score is for the whole Part, not for individual questions.</p>{partReports[selected.part]?<><strong>Part {selected.part}: {typeof partReports[selected.part].feedback?.overall==='number'?partReports[selected.part].feedback.overall.toFixed(1)+'/9':'Not estimated'}</strong><p>{partReports[selected.part].feedback?.summary}</p><Button onClick={nextQuestion} disabled={busy||recording}>{selected.part<3?'Continue to Part '+(selected.part+1):'View final result'}<ArrowRight size={15}/></Button></>:<p>Answer the remaining questions to unlock this Part's feedback.</p>}</div></aside></div>
    {session&&Object.keys(partReports).length>0&&<section className="completed-part-reviews" data-cms-skip><h3>Completed Part Assessments</h3><p>Questions and answers stay separate in every completed Part; the AI band still applies to the Part as a whole.</p>{[1,2,3].filter(p=>partReports[p]).map(p=><details id={'completed-part-'+p} key={p}><summary><strong>Part {p} · Question-by-question AI Feedback</strong><span>{typeof partReports[p].feedback?.overall==='number'?partReports[p].feedback.overall.toFixed(1)+'/9':'Not estimated'}</span></summary><div className="completed-part-content"><h4>Part {p} summary</h4><p>{partReports[p].feedback?.summary}</p><QuestionAnswerCards answers={questionReviewsForPart(p)} onSpeak={speak} onCopy={copy} compact/><small>Part-level assessment completed in one AI review. Corrections and transcripts are associated with their own questions.</small></div></details>)}</section>}
-   {session&&<FeedbackReport error={assessmentError} onRetry={()=>assessCompletedPart(selected.part)} feedback={partReports[selected.part]?.feedback||(feedback?.sample?feedback:null)} transcript={partReports[selected.part]?.feedback?.transcript||transcript} questionReviews={partReports[selected.part]?questionReviewsForPart(selected.part):[]} busy={busy} tab={feedbackTab} onTab={setFeedbackTab} onSample={showSample} onReview={reviewAttempt} reviewed={true} canReview={false} onSpeak={speak} onCopy={copy} onDownload={()=>download('speaking-part-'+selected.part+'-feedback.txt',feedback?.sample?reportText():partReviewText(selected.part))}/>}
+   {session&&<FeedbackReport error={assessmentError} onRetry={()=>[1,2,3].every(p=>!!partReports[p])?completeStage():assessCompletedPart(selected.part) feedback={partReports[selected.part]?.feedback||(feedback?.sample?feedback:null)} transcript={partReports[selected.part]?.feedback?.transcript||transcript} questionReviews={partReports[selected.part]?questionReviewsForPart(selected.part):[]} busy={busy} tab={feedbackTab} onTab={setFeedbackTab} onSample={showSample} onReview={reviewAttempt} reviewed={true} canReview={false} onSpeak={speak} onCopy={copy} onDownload={()=>download('speaking-part-'+selected.part+'-feedback.txt',feedback?.sample?reportText():partReviewText(selected.part))}/>}
    {session&&<div className="question-navigation"><Button secondary disabled={recording||qindex===0||!!partReports[selected.part]} onClick={()=>{setQindex(qindex-1);reset(session.list[qindex-1])}}><ChevronLeft size={17}/>Previous</Button><span className="part-navigation-help">{partReports[selected.part]?'Read Part '+selected.part+' feedback before continuing.':'Next also saves the current recording before continuing.'}</span><Button disabled={recording||busy||(!answered(selected.id)&&!audio&&!partReports[selected.part])} onClick={nextQuestion}>{partReports[selected.part]?(qindex===session.list.length-1?'View final result':'Continue to Part '+(selected.part+1)):(session.list.filter(q=>q.part===selected.part).at(-1)?.id===selected.id?'Assess Part '+selected.part:'Next question')}<ArrowRight size={17}/></Button></div>}
   </section>}
 
