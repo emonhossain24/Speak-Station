@@ -311,7 +311,6 @@ async function handler(req:Request){
  if(path==='integration/test'&&req.method==='POST'){
   if(!admin)return fail('Only the site owner can run a connection test.',403);
   const config=await aiConfiguration(E(),db());if(!(config.GEMINI_API_KEY||config.OPENAI_API_KEY))return fail('Connect an AI key first.',503);
-  if(!admin){const date=now().slice(0,10),limit=Math.max(1,Math.min(100,Number(E().DAILY_AI_LIMIT)||20));const used=await execute('INSERT INTO usage (user_id,date,count) VALUES (?,?,1) ON CONFLICT(user_id,date) DO UPDATE SET count=count+1 WHERE count<?',uid,date,limit);if(!used.meta.changes)return fail('Daily assessment limit reached. Try again tomorrow.',429);}
   try{
    const sample='Synthetic connection test only: I am living in Dhaka since five years. I enjoy my hometown because the people are friendly.';
    const checked=config.GEMINI_API_KEY?await runWithGeminiModelFallback(config,active=>assess(active,questions[0],sample,null,'')):{value:await assess(config,questions[0],sample,null,''),config,modelRefreshed:false};
@@ -561,13 +560,16 @@ async function handler(req:Request){
    });
    const status=await connectionStatus(E(),db());
    checks.push({name:'Gemini API credential available',status:status.configured?'pass':'fail',detail:status.configured?'A Gemini credential is configured ('+status.source+').':'No Gemini credential is configured. '+String(status.reason||'')});
+   let discoveredModelCount=0;
    await probe('Gemini model catalogue and generateContent access',async()=>{
     const config=await aiConfiguration(E(),db());
     if(!config.GEMINI_API_KEY)throw Error('GEMINI_KEY_MISSING');
     const models=await listGeminiModels(config.GEMINI_API_KEY);
     if(!models.length)throw Error('NO_COMPATIBLE_MODELS');
-    checks[checks.length-1]={name:'Gemini model catalogue and generateContent access',status:'pass',detail:models.length+' compatible Gemini models discovered for this API key.'};
+    discoveredModelCount=models.length;
    });
+   const modelCheck=checks.findIndex(check=>check.name==='Gemini model catalogue and generateContent access');
+   if(modelCheck>=0&&checks[modelCheck].status==='pass')checks[modelCheck].detail=discoveredModelCount+' compatible Gemini models discovered for this API key.';
    return response({checks,passed:checks.filter(c=>c.status==='pass').length,total:checks.length,verifiedAt:now(),scope:'Live authenticated owner session, production Cloudflare D1 and saved AI configuration. Provider generation and microphone are separate tests.'});
   }
   if(req.method==='GET'&&path==='admin/questions'){const overrides=await rows('SELECT * FROM question_overrides');const map=new Map(questions.map(q=>[q.id,{...q,archived:false}]));for(const row of overrides){const q=parse(row.data);if(q)map.set(row.id,{...q,archived:!!row.archived});}return response({questions:[...map.values()]});}
