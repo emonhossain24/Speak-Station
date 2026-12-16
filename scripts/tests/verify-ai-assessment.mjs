@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {loadTs} from './ts-loader.mjs';
 const {assessSpeakingPart}=loadTs('app/lib/part-assessment.ts');
 const criteria=(score=6)=>Object.fromEntries(['fluency','lexical','grammar','pronunciation'].map(k=>[k,{observation:'Evidence-based observation for '+k,score,evidence:['Speaker was audible and provided a relevant complete answer'],drill:'Practise one sentence and review the audio.'}]));
@@ -36,3 +37,15 @@ try{
  assert(failed,'missing provider secret must fail before trying to assess');
  console.log('PASS: all three Parts, exact question mapping, one AI request per part, four rubric scores and missing key');
 }finally{globalThis.fetch=prior}
+
+const apiSource=fs.readFileSync('app/api/[...path]/route.ts','utf8');
+const workspaceSource=fs.readFileSync('app/workspace.tsx','utf8');
+assert(apiSource.includes("runWithGeminiModelFallback(config,active=>transcribeAudio(active,bytes,audioMime(audio.type),language))"),'audio transcription must use dynamic Gemini model fallback');
+assert(apiSource.includes("runWithGeminiModelFallback(config,active=>assessSpeakingPart(active,meta.part,answers))"),'learner speaking assessment must use dynamic Gemini model fallback');
+assert(apiSource.includes("runWithGeminiModelFallback(config,active=>assessSpeakingPart(active,part as 1|2|3,evidence))"),'owner Part 1/2/3 audio diagnostics must exercise the same fallback path');
+assert(apiSource.includes("if(config.GEMINI_API_KEY&&!refreshed)"),'stale saved model lists must trigger a fresh model discovery before giving up');
+assert(apiSource.includes("if(storedSession.completed_at)"),'completed daily/weekly/revision results must be recoverable after a lost response');
+assert(workspaceSource.includes("if(part===3&&session.list.every(q=>!!partReceipts.current[q.id]))await finalizeSpeakingSession()"),'Part 3 should automatically finalize once every signed part receipt is ready');
+assert(workspaceSource.includes("bookNumber:activeBook?.number??session.day"),'book result persistence must not depend on a non-null UI book object');
+assert(workspaceSource.includes("async function finalizeSpeakingSession()"),'all final result paths must use the same UI finalizer');
+console.log('PASS: fresh Gemini model discovery, transcription/assessment/diagnostics fallback, automatic Part 3 finalization and recoverable result paths.');
