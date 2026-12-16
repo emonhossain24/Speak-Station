@@ -272,15 +272,19 @@ async function handler(req:Request){
   try{
    const models:string[]=await listGeminiModels(config.GEMINI_API_KEY);
    const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
-   let selectedModel=models[0];
+   let selectedModel=String(config.AI_MODEL||models[0]);
    if(storedRows[0]){
     const stored=parse(storedRows[0].value)||{};
+    if(!models.includes(String(stored.model||'')))stored.model=models.includes(selectedModel)?selectedModel:models[0];
     stored.models=models;
-    if(!models.includes(String(stored.model||'')))stored.model=models[0];
     stored.fallbackModels=models.filter((item:string)=>item!==stored.model);
     stored.checkedAt=now();
     selectedModel=stored.model;
     await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
+   }else{
+    if(!models.includes(selectedModel))selectedModel=models[0];
+    await execute("INSERT INTO settings (key,value) VALUES ('gemini_models',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(models));
+    await execute("INSERT INTO settings (key,value) VALUES ('gemini_model',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",selectedModel);
    }
    return response({ok:true,models,model:selectedModel});
   }catch(error){console.error('[Speak Station Gemini model refresh]',safeError(error));return fail(error instanceof Error?error.message:'Unable to refresh Gemini models.',error instanceof ProviderFailure?error.httpStatus:502);}
@@ -288,15 +292,21 @@ async function handler(req:Request){
  if(path==='integration/model'&&req.method==='POST'){
   if(!admin)return fail('Only the site owner can change the AI model.',403);
   let b:{model:string};try{b=z.object({model:z.string().min(3).max(120)}).parse(await req.json())}catch{return fail('Choose a valid available Gemini model.',400)}
-  const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
-  if(!storedRows[0])return fail('Save a Gemini API key before selecting a model.',409);
-  const stored=parse(storedRows[0].value);
-  if(!stored?.encrypted)return fail('The saved Gemini credential is unavailable.',409);
-  const models:string[]=await listGeminiModels(await (async()=>{const config=await aiConfiguration(E(),db());return config.GEMINI_API_KEY||''})());
+  const config=await aiConfiguration(E(),db());
+  if(!config.GEMINI_API_KEY)return fail('Save a Gemini API key before selecting a model.',409);
+  const models:string[]=await listGeminiModels(config.GEMINI_API_KEY);
   if(!models.includes(b.model))return fail('That model is not available to the saved API key. Refresh the model list and choose an available model.',400);
-  stored.model=b.model;stored.models=models;stored.fallbackModels=models.filter((item:string)=>item!==b.model);stored.checkedAt=now();
-  await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
-  return response({ok:true,model:b.model,models,fallbackModels:stored.fallbackModels});
+  const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
+  if(storedRows[0]){
+   const stored=parse(storedRows[0].value);
+   if(!stored?.encrypted)return fail('The saved Gemini credential is unavailable.',409);
+   stored.model=b.model;stored.models=models;stored.fallbackModels=models.filter((item:string)=>item!==b.model);stored.checkedAt=now();
+   await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
+  }else{
+   await execute("INSERT INTO settings (key,value) VALUES ('gemini_model',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",b.model);
+   await execute("INSERT INTO settings (key,value) VALUES ('gemini_models',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(models));
+  }
+  return response({ok:true,model:b.model,models,fallbackModels:models.filter((item:string)=>item!==b.model)});
  }
  if(path==='integration/test'&&req.method==='POST'){
   if(!admin)return fail('Only the site owner can run a connection test.',403);
@@ -550,7 +560,14 @@ async function handler(req:Request){
     if(remaining.length)throw Error('PROBE_CLEANUP_FAILED');
    });
    const status=await connectionStatus(E(),db());
-   checks.push({name:'AI credential available',status:status.configured?'pass':'fail',detail:status.configured?'A configured credential is available. Use the real AI checks below to verify model access.':'No usable AI connection is available in this deployment.'});
+   checks.push({name:'Gemini API credential available',status:status.configured?'pass':'fail',detail:status.configured?'A Gemini credential is configured ('+status.source+').':'No Gemini credential is configured. '+String(status.reason||'')});
+   await probe('Gemini model catalogue and generateContent access',async()=>{
+    const config=await aiConfiguration(E(),db());
+    if(!config.GEMINI_API_KEY)throw Error('GEMINI_KEY_MISSING');
+    const models=await listGeminiModels(config.GEMINI_API_KEY);
+    if(!models.length)throw Error('NO_COMPATIBLE_MODELS');
+    checks[checks.length-1]={name:'Gemini model catalogue and generateContent access',status:'pass',detail:models.length+' compatible Gemini models discovered for this API key.'};
+   });
    return response({checks,passed:checks.filter(c=>c.status==='pass').length,total:checks.length,verifiedAt:now(),scope:'Live authenticated owner session, production Cloudflare D1 and saved AI configuration. Provider generation and microphone are separate tests.'});
   }
   if(req.method==='GET'&&path==='admin/questions'){const overrides=await rows('SELECT * FROM question_overrides');const map=new Map(questions.map(q=>[q.id,{...q,archived:false}]));for(const row of overrides){const q=parse(row.data);if(q)map.set(row.id,{...q,archived:!!row.archived});}return response({questions:[...map.values()]});}
