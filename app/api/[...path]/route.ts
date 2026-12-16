@@ -301,7 +301,7 @@ async function handler(req:Request){
   if(new Set(ids).size!==ids.length)return fail('Each speaking question must be unique.',400);
   const bank=await allQuestions();
   let assigned:Question[];
-  if(meta.kind==='free'&&!admin){
+  if(meta.kind==='free'){
    if(!meta.bookNumber)return fail('Choose a complete speaking book first.',400);
    const book=buildSpeakingBooks(bank,240)[meta.bookNumber-1];
    if(!book||meta.day!==meta.bookNumber)return fail('This book no longer matches your session.',409);
@@ -322,7 +322,7 @@ async function handler(req:Request){
    }
   }
   const expected=assigned.filter(q=>q.part===meta.part);
-  if(meta.kind==='free'){
+  if(meta.kind==='free'&&!admin){
    const locked=new Set((await activeCooldowns(uid)).map((v:any)=>v.question_id));
    if(expected.some(q=>locked.has(q.id)))return fail('These practice questions are resting for 15 days. Pick a different book.',409);
   }
