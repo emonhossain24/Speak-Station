@@ -457,14 +457,14 @@ async function handler(req:Request){
   const context=await learningContext(uid),bank=await allQuestions();
   let assigned:Question[];
   if(kind==='daily'){
-   if(context.stage.type!=='daily'||context.stage.day!==day)return fail('This daily stage is not active.',409);
+   if(!admin&&(context.stage.type!=='daily'||context.stage.day!==day))return fail('This daily stage is not active.',409);
    assigned=dailyQuestions(day,bank);
   }else{
    const exam=context.content.exams.find(t=>t.kind===kind&&t.day===day);
    if(!exam)return fail('This exam is unavailable.',409);
    const previous=await rows('SELECT kind,milestone,answers FROM tests WHERE user_id=?',uid);
    const gate=weeklyGate(previous,kind as 'weekly'|'revision',exam.number);
-   if(!gate.unlocked)return fail(gate.reason,409);
+   if(!admin&&!gate.unlocked)return fail(gate.reason,409);
    if(previous.some(t=>t.kind===kind&&t.milestone===day&&passedTest(t)))return fail('This exam is already passed.',409);
    assigned=stageQuestions(day,kind,bank,context.content,examQuestions);
   }
