@@ -54,7 +54,7 @@ Use the EXACT questionId supplied immediately before that question's audio. The 
  for(let attempt=0;attempt<2;attempt++){
   try{return await generate();}
   catch(error){
-   const retryable=error instanceof SyntaxError||error instanceof TypeError||(error instanceof Error&&['TimeoutError','AbortError'].includes(error.name))||(!!error&&typeof error==='object'&&(error as any).name==='ZodError');
+   const retryable=error instanceof SyntaxError||error instanceof TypeError||(error instanceof Error&&(['TimeoutError','AbortError'].includes(error.name)||error.message.includes('returned no feedback')))||(!!error&&typeof error==='object'&&(error as any).name==='ZodError');
    if(!retryable||attempt===1)throw error;
    await new Promise(resolve=>setTimeout(resolve,1200));
   }
