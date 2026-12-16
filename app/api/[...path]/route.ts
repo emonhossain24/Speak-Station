@@ -37,6 +37,7 @@ async function runWithGeminiModelFallback<T>(config:any,task:(active:any)=>Promi
  const attempted=new Set<string>();
  let lastError:unknown;
  let refreshed=false;
+ let availableModels:string[]=[];
  const retryable=(error:unknown)=>error instanceof ProviderFailure&&[400,403,404,429,500,502,503,504].includes(error.httpStatus);
  const saveWorkingModel=async(model:string,available:string[])=>{
   try{
@@ -44,7 +45,7 @@ async function runWithGeminiModelFallback<T>(config:any,task:(active:any)=>Promi
    if(storedRows[0]){
     const stored=JSON.parse(storedRows[0].value);
     stored.model=model;
-    stored.models=available.length?available:[model];
+    stored.models=availableModels.length?availableModels:(available.length?available:[model]);
     stored.fallbackModels=stored.models.filter((item:string)=>item!==model);
     stored.checkedAt=now();
     await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
@@ -70,7 +71,7 @@ async function runWithGeminiModelFallback<T>(config:any,task:(active:any)=>Promi
  // Use the saved/explicit model first. If no fallback list exists, discover
  // supported models before the first request so a stale primary can recover.
  if(config.GEMINI_API_KEY&&candidates.length<=1){
-  try{const available=await listGeminiModels(config.GEMINI_API_KEY);candidates=[...new Set([...candidates,...available])];refreshed=true;}
+  try{availableModels=await listGeminiModels(config.GEMINI_API_KEY);candidates=[...new Set([...candidates,...availableModels])];refreshed=true;}
   catch(error){if(!candidates.length)throw error;console.error('[Speak Station Gemini model discovery failed]',safeError(error));}
  }
  if(!candidates.length)throw new Error('No Gemini text-generation model is configured or available for this API key. Refresh the model list in AI Connection & Diagnostics.');
@@ -80,9 +81,9 @@ async function runWithGeminiModelFallback<T>(config:any,task:(active:any)=>Promi
  // then try every newly available model that has not already been attempted.
  if(config.GEMINI_API_KEY&&!refreshed){
   try{
-   const available=await listGeminiModels(config.GEMINI_API_KEY);
+   availableModels=await listGeminiModels(config.GEMINI_API_KEY);
    refreshed=true;
-   candidates=[...new Set([...candidates,...available])];
+   candidates=[...new Set([...candidates,...availableModels])];
    const recovered=await tryCandidates();
    if(recovered)return {...recovered,modelRefreshed:true};
   }catch(error){
