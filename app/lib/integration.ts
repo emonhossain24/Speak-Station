@@ -61,7 +61,7 @@ export async function listGeminiModels(key:string):Promise<string[]>{
   pageToken=String(value.nextPageToken||'');
   if(!pageToken)break;
  }
- const candidates=all.filter((model:any)=>(model.supportedGenerationMethods||[]).includes('generateContent')&&/^models\/gemini-/i.test(String(model.name||''))&&!/(image|tts|live|embed|audio|veo)/i.test(String(model.name||'')));
+ const candidates=all.filter((model:any)=>(model.supportedGenerationMethods||[]).includes('generateContent')&&/^models\/gemini-/i.test(String(model.name||''))&&!/(image|tts|live|embed|veo)/i.test(String(model.name||'')));
  const version=(name:string)=>Number(name.match(/gemini-(\d+(?:\.\d+)?)/i)?.[1]||0);
  const rank=(name:string)=>(!/(preview|experimental)/i.test(name)?100000:0)+(/flash-lite/i.test(name)?3000:/flash/i.test(name)?2000:/pro/i.test(name)?1000:0)+version(name)*10;
  candidates.sort((a:any,b:any)=>rank(String(b.name))-rank(String(a.name)));
