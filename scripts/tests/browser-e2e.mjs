@@ -91,6 +91,10 @@ try{
   await page.locator('#home').waitFor({state:'visible',timeout:30000});
   await page.locator('.profile-trigger').waitFor();
   assert(await page.getByText('Speak Station',{exact:true}).count()>0);
+  const pageCopy=await page.locator('body').innerText();
+  assert(!pageCopy.includes('AI-based practice estimate. Transcription and scoring can be wrong'), 'outdated IELTS disclaimer is removed');
+  assert(!pageCopy.includes('Your feedback and transcripts stay in this tab only'), 'tab-only transcript notice is removed');
+  assert.equal(await page.locator('.announcement-banner').count(),0,'transcription announcement is not shown to learners');
  });
  await verify('Normal Google learner never sees owner controls and cannot call admin API',async()=>{
   assert.equal(await page.locator('.owner-bar').count(),0,'owner bar is absent from normal learner DOM');
