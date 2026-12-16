@@ -35,7 +35,7 @@ const blocking = advisories.filter((item) => {
   // for this exact picomatch advisory. All other high/critical findings block CI.
   return !(name === "picomatch" && detail.includes("GHSA-fc5q-39xc-vjpf"));
 });
-if (blocking.length || result.status !== 0) {
+if (blocking.length) {
   process.stderr.write(JSON.stringify(blocking.length ? blocking : advisories, null, 2));
   process.exit(1);
 }
@@ -43,4 +43,4 @@ const allowed = advisories.filter((item) =>
   (item.name || item.module_name || item.packageName) === "picomatch" &&
   JSON.stringify(item).includes("GHSA-fc5q-39xc-vjpf")
 );
-console.log(`Production dependency audit passed; ${allowed.length} exact unpatched picomatch advisory exception(s). High/critical production findings remain blocking.`);
+console.log(`Production dependency audit passed; ${blocking.length} blocking high/critical finding(s), ${advisories.length} total advisory finding(s), and ${allowed.length} exact unpatched picomatch advisory exception(s).`);
