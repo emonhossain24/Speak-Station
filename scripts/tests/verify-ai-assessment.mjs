@@ -32,6 +32,28 @@ try{
   assert.equal(result.questionFeedback[0].corrections[0].category,'Grammar');
   assert.equal(result.overall,6,'four rubric scores should generate the part practice band');
  }
+ // Part 3 should recover automatically when the provider returns malformed JSON once.
+ {
+  const answers=build(3,6);let requests=0;
+  globalThis.fetch=async()=>{requests++;if(requests===1)return new Response('{not-json',{status:200,headers:{'content-type':'application/json'}});return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(makeResponse(answers.map(a=>a.question.id)))}]}}]}),{status:200,headers:{'content-type':'application/json'}})};
+  const recovered=await assessSpeakingPart({GEMINI_API_KEY:'mock-key',AI_MODEL:'test-model'},3,answers);
+  assert.equal(requests,2,'Part 3 retries one malformed provider response automatically');
+  assert.equal(recovered.questionFeedback.length,6,'recovered Part 3 still reviews every answer');
+ }
+ // A transient fetch/network failure is also retried without losing the audio payload.
+ {
+  const answers=build(2,1);let requests=0;
+  globalThis.fetch=async()=>{requests++;if(requests===1)throw new TypeError('temporary network failure');return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(makeResponse(answers.map(a=>a.question.id)))}]}}]}),{status:200,headers:{'content-type':'application/json'}})};
+  const recovered=await assessSpeakingPart({GEMINI_API_KEY:'mock-key',AI_MODEL:'test-model'},2,answers);
+  assert.equal(requests,2,'transient network errors retry automatically');
+  assert.equal(recovered.questionFeedback.length,1);
+ }
+ // Quota failures must not be retried blindly.
+ {
+  let requests=0;globalThis.fetch=async()=>{requests++;return new Response(JSON.stringify({error:{status:'RESOURCE_EXHAUSTED',message:'Quota exceeded'}}),{status:429,headers:{'content-type':'application/json'}})};
+  let failed=false;try{await assessSpeakingPart({GEMINI_API_KEY:'mock-key',AI_MODEL:'test-model'},3,build(3,6))}catch{failed=true}
+  assert(failed);assert.equal(requests,1,'429 quota failures are not automatically retried');
+ }
  let failed=false;
  try{await assessSpeakingPart({GEMINI_API_KEY:''},1,build(1,4))}catch{failed=true}
  assert(failed,'missing provider secret must fail before trying to assess');
