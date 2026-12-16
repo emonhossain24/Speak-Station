@@ -314,9 +314,9 @@ async function handler(req:Request){
   if(!admin){const date=now().slice(0,10),limit=Math.max(1,Math.min(100,Number(E().DAILY_AI_LIMIT)||20));const used=await execute('INSERT INTO usage (user_id,date,count) VALUES (?,?,1) ON CONFLICT(user_id,date) DO UPDATE SET count=count+1 WHERE count<?',uid,date,limit);if(!used.meta.changes)return fail('Daily assessment limit reached. Try again tomorrow.',429);}
   try{
    const sample='Synthetic connection test only: I am living in Dhaka since five years. I enjoy my hometown because the people are friendly.';
-   const checked=await runWithGeminiModelFallback(config,active=>assess(active,questions[0],sample,null,''));
+   const checked=config.GEMINI_API_KEY?await runWithGeminiModelFallback(config,active=>assess(active,questions[0],sample,null,'')):{value:await assess(config,questions[0],sample,null,''),config,modelRefreshed:false};
    const feedback=checked.value,active=checked.config;
-   return response({ok:true,provider:active.AI_PROVIDER||'gemini',model:active.AI_MODEL,modelRefreshed:checked.modelRefreshed,checkedAt:now(),corrections:feedback.corrections.length,vocabulary:feedback.vocabulary.length,summary:feedback.summary,sampleCorrection:feedback.corrections[0]?.corrected||null});
+   return response({ok:true,provider:active.AI_PROVIDER||(active.GEMINI_API_KEY?'gemini':'openai'),model:active.AI_MODEL||(active.GEMINI_API_KEY?'Gemini configured model':'gpt-4.1-mini'),modelRefreshed:checked.modelRefreshed,checkedAt:now(),corrections:feedback.corrections.length,vocabulary:feedback.vocabulary.length,summary:feedback.summary,sampleCorrection:feedback.corrections[0]?.corrected||null});
   }catch(e){console.error('[Speak Station AI request failed] ',safeError(e));return fail(assessmentFailureMessage(e),502);}
 
  }
