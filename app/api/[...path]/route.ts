@@ -33,36 +33,61 @@ const parse=(s:any,fallback:any=null)=>{try{return JSON.parse(s)}catch{return fa
 async function rows(sql:string,...args:any[]){return (await db().prepare(sql).bind(...args).all()).results as any[];}
 async function execute(sql:string,...args:any[]){return db().prepare(sql).bind(...args).run();}
 async function runWithGeminiModelFallback<T>(config:any,task:(active:any)=>Promise<T>):Promise<{value:T;config:any;modelRefreshed:boolean}>{
- const configured=String(config.AI_MODEL||'');
- let candidates=[configured,...(Array.isArray(config.AI_FALLBACK_MODELS)?config.AI_FALLBACK_MODELS:[])].filter((model,index,array)=>model&&array.indexOf(model)===index);
- // Cloudflare GEMINI_API_KEY secrets may not have a saved model list. Discover
- // models supported by this exact key instead of relying on a retired hard-coded
- // default model; retain the configured model first when one was explicitly set.
- if(config.GEMINI_API_KEY&&candidates.length<=1){
+ let candidates=[String(config.AI_MODEL||''),...(Array.isArray(config.AI_FALLBACK_MODELS)?config.AI_FALLBACK_MODELS:[])].filter((model,index,array)=>model&&array.indexOf(model)===index);
+ const attempted=new Set<string>();
+ let lastError:unknown;
+ let refreshed=false;
+ const retryable=(error:unknown)=>error instanceof ProviderFailure&&[400,403,404,429,500,502,503,504].includes(error.httpStatus);
+ const saveWorkingModel=async(model:string,available:string[])=>{
   try{
-   const available=await listGeminiModels(config.GEMINI_API_KEY);
-   candidates=[...new Set([...candidates,...available])];
-  }catch(error){
-   if(!candidates.length)throw error;
-   console.error('[Speak Station Gemini model discovery failed]',safeError(error));
+   const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
+   if(storedRows[0]){
+    const stored=JSON.parse(storedRows[0].value);
+    stored.model=model;
+    stored.models=available.length?available:[model];
+    stored.fallbackModels=stored.models.filter((item:string)=>item!==model);
+    stored.checkedAt=now();
+    await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
+   }
+  }catch(saveError){console.error('[Speak Station model fallback persistence failed]',safeError(saveError));}
+ };
+ const tryCandidates=async():Promise<{value:T;config:any;modelRefreshed:boolean}|null>=>{
+  for(const model of candidates){
+   if(attempted.has(model))continue;
+   attempted.add(model);
+   const active={...config,AI_MODEL:model};
+   try{
+    const value=await task(active);
+    if(attempted.size>1||model!==String(config.AI_MODEL||''))await saveWorkingModel(model,candidates);
+    return {value,config:active,modelRefreshed:model!==String(config.AI_MODEL||'')};
+   }catch(error){
+    lastError=error;
+    if(!retryable(error))throw error;
+   }
   }
+  return null;
+ };
+ // Use the saved/explicit model first. If no fallback list exists, discover
+ // supported models before the first request so a stale primary can recover.
+ if(config.GEMINI_API_KEY&&candidates.length<=1){
+  try{const available=await listGeminiModels(config.GEMINI_API_KEY);candidates=[...new Set([...candidates,...available])];refreshed=true;}
+  catch(error){if(!candidates.length)throw error;console.error('[Speak Station Gemini model discovery failed]',safeError(error));}
  }
  if(!candidates.length)throw new Error('No Gemini text-generation model is configured or available for this API key. Refresh the model list in AI Connection & Diagnostics.');
- let lastError:unknown;
- for(let index=0;index<candidates.length;index++){
-  const model=candidates[index],active={...config,AI_MODEL:model};
+ const first=await tryCandidates();
+ if(first)return first;
+ // Saved fallback names can also become stale. Refresh from the exact key once,
+ // then try every newly available model that has not already been attempted.
+ if(config.GEMINI_API_KEY&&!refreshed){
   try{
-   const value=await task(active);
-   if(index>0){
-    try{
-     const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
-     if(storedRows[0]){const stored=JSON.parse(storedRows[0].value);stored.model=model;stored.fallbackModels=candidates.filter(item=>item!==model);stored.checkedAt=now();await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));}
-    }catch(saveError){console.error('[Speak Station model fallback persistence failed]',safeError(saveError));}
-   }
-   return {value,config:active,modelRefreshed:index>0};
+   const available=await listGeminiModels(config.GEMINI_API_KEY);
+   refreshed=true;
+   candidates=[...new Set([...candidates,...available])];
+   const recovered=await tryCandidates();
+   if(recovered)return {...recovered,modelRefreshed:true};
   }catch(error){
+   if(!retryable(error))throw error;
    lastError=error;
-   if(!(error instanceof ProviderFailure)||![400,403,404,429,500,502,503,504].includes(error.httpStatus)||index===candidates.length-1)throw error;
   }
  }
  throw lastError instanceof Error?lastError:new Error('No compatible Gemini model is available.');
