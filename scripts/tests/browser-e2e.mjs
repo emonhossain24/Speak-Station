@@ -174,7 +174,7 @@ try{
   for(const [part,count] of [[1,4],[2,1],[3,6]]){
    if(part===2){
     await page.locator('.session-side-panel').getByRole('button',{name:/Continue to Part 2/}).click();
-    await page.clock.runFor(61000);
+    assert(await page.locator('#practice .record-actions').getByRole('button',{name:/Start speaking/}).isEnabled(),'Part 2 recording must remain available during the optional preparation countdown');
    }
    if(part===3){
     await page.locator('.session-side-panel').getByRole('button',{name:/Continue to Part 3/}).click();
