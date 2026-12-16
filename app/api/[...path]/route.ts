@@ -405,12 +405,13 @@ async function handler(req:Request){
   const b=z.object({receipts:z.array(z.string().max(4000)).min(3).max(20),questionIds:z.array(z.string().max(100)).min(3).max(20),bookNumber:z.number().int().min(1).max(240).optional(),bookMode:z.enum(['practice','exam']).optional(),sessionId:z.string().uuid()}).parse(await req.json());
   const receipts=await Promise.all(b.receipts.map(v=>proof(v,uid)));if(receipts.some(r=>!r||!r.recorded||!r.reviewed))return fail('Record, assess and review every test answer first.',409);
   const valid=receipts as PracticeReceipt[];
-  const sessionMode=b.bookMode||'practice';
   const study=(await rows('SELECT id,kind,day,mode,expires_at,completed_at FROM study_sessions WHERE id=? AND user_id=?',b.sessionId,uid))[0];
-  if(!study||study.kind!=='free'||study.day!==(b.bookNumber||0)||study.mode!==sessionMode||valid.some(r=>r.sessionId!==b.sessionId))return fail('The speaking results do not belong to this practice session. Reopen the same completed book and try again.',409);
+  const sessionMode=b.bookMode||study?.mode||'practice';
+  const bookNumber=b.bookNumber??study?.day;
+  if(!study||study.kind!=='free'||study.day!==bookNumber||study.mode!==sessionMode||valid.some(r=>r.sessionId!==b.sessionId))return fail('The speaking results do not belong to this practice session. Reopen the same completed book and try again.',409);
   if(new Set(b.questionIds).size!==b.questionIds.length||new Set(valid.map(r=>r.questionId)).size!==b.questionIds.length||valid.length!==b.questionIds.length||valid.some(r=>!b.questionIds.includes(r.questionId)))return fail('Each distinct test question needs its own reviewed answer.',409);
   if(study.completed_at){
-   const previous=(await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=? AND completed_at=?',uid,b.bookNumber,sessionMode==='exam'?'book-exam':'book',study.completed_at))[0];
+   const previous=(await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=? AND completed_at=?',uid,bookNumber,sessionMode==='exam'?'book-exam':'book',study.completed_at))[0];
    if(previous){const saved=parse(previous.answers)||{},threshold=(await readContent(db())).passBand;return response({band:typeof saved.practiceBand==='number'?saved.practiceBand:null,partScores:saved.partScores||{},criteria:saved.criteria||{},issues:saved.issues||{},durationSeconds:saved.durationSeconds||0,answers:saved.answers||valid.length,passed:!!saved.passed,threshold,label:'AI practice estimate',message:saved.passed?'Practice pass threshold met.':'Review your weaker criteria and try the test again.',bookNumber:b.bookNumber,latestBand:typeof saved.practiceBand==='number'?saved.practiceBand:null,bestBand:typeof saved.bestBand==='number'?saved.bestBand:(typeof saved.practiceBand==='number'?saved.practiceBand:null),previousBestBand:typeof saved.previousBestBand==='number'?saved.previousBestBand:null,recovered:true});}
    return fail('This speaking session was already completed, but its saved final result could not be found. Contact the site owner before repeating the test.',409);
   }
@@ -418,22 +419,21 @@ async function handler(req:Request){
   const bank=await allQuestions();if(![1,2,3].every(p=>b.questionIds.some(id=>bank.find(q=>q.id===id)?.part===p)))return fail('A speaking test must include all three parts.',409);
   const threshold=(await readContent(db())).passBand;
   const result=summarizeSpeakingParts(valid,bank.filter(q=>b.questionIds.includes(q.id)),threshold);
-  if(!b.bookNumber)return response(result);
-  const previousRows=await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=?',uid,b.bookNumber,sessionMode==='exam'?'book-exam':'book');
+  const previousRows=await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=?',uid,bookNumber,sessionMode==='exam'?'book-exam':'book');
   const previousBands=previousRows.map((row:any)=>parse(row.answers)?.practiceBand).filter((value:any)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=9) as number[];
   const previousBestBand=previousBands.length?Math.max(...previousBands):null;
   const lifetimeBestBand=result.band===null?previousBestBand:Math.max(previousBestBand??0,result.band);
-  const book=buildSpeakingBooks(bank,240)[b.bookNumber-1];
+  const book=buildSpeakingBooks(bank,240)[bookNumber-1];
   if(!book||book.questions.length!==b.questionIds.length||book.questions.some((q,i)=>q.id!==b.questionIds[i]))return fail('This speaking book has changed. Restart with the current question collection.',409);
   const partScores=result.partScores;
   const mode=b.bookMode||'practice',finishedAt=now();
   const resultRow=JSON.stringify({bookId:book.id,topic:book.topic,practiceBand:result.band,bestBand:lifetimeBestBand,previousBestBand,partScores,criteria:result.criteria,issues:result.issues,durationSeconds:result.durationSeconds,answers:valid.length,passed:result.passed,mode});
   const writes=await db().batch([
    db().prepare('UPDATE study_sessions SET completed_at=? WHERE id=? AND user_id=? AND completed_at IS NULL').bind(finishedAt,b.sessionId,uid),
-   db().prepare("INSERT INTO tests(id,user_id,milestone,kind,answers,completed_at) SELECT ?,?,?,?,?,? FROM study_sessions WHERE id=? AND user_id=? AND completed_at=?").bind(crypto.randomUUID(),uid,b.bookNumber,mode==='exam'?'book-exam':'book',resultRow,finishedAt,b.sessionId,uid,finishedAt)
+   db().prepare("INSERT INTO tests(id,user_id,milestone,kind,answers,completed_at) SELECT ?,?,?,?,?,? FROM study_sessions WHERE id=? AND user_id=? AND completed_at=?").bind(crypto.randomUUID(),uid,bookNumber,mode==='exam'?'book-exam':'book',resultRow,finishedAt,b.sessionId,uid,finishedAt)
   ]);
   if(!writes[0].meta.changes||!writes[1].meta.changes)return fail('This attempt was already completed.',409);
-  return response({...result,partScores,bookNumber:b.bookNumber,latestBand:result.band,bestBand:lifetimeBestBand,previousBestBand,improved:result.band!==null&&(previousBestBand===null||result.band>previousBestBand)});
+  return response({...result,partScores,bookNumber,latestBand:result.band,bestBand:lifetimeBestBand,previousBestBand,improved:result.band!==null&&(previousBestBand===null||result.band>previousBestBand)});
  }
  if(req.method==='POST'&&path==='complete-stage'){
   const body=z.object({receipts:z.array(z.string().max(4000)).min(1).max(30),sessionId:z.string().uuid()}).parse(await req.json());
@@ -441,6 +441,17 @@ async function handler(req:Request){
   if(receipts.some(r=>!r||!r.recorded||!r.reviewed))return fail('Assess all three speaking parts before completing the exam.',409);
   const valid=receipts as PracticeReceipt[],kind=valid[0].kind,day=valid[0].day;
   if(!['daily','weekly','revision'].includes(kind)||valid.some(r=>r.kind!==kind||r.day!==day||r.sessionId!==body.sessionId))return fail('Assessment receipts do not belong to the same session.',409);
+  const storedSession=(await rows('SELECT id,kind,day,mode,completed_at FROM study_sessions WHERE id=? AND user_id=?',body.sessionId,uid))[0];
+  if(!storedSession||storedSession.kind!==kind||storedSession.day!==day||storedSession.mode!==(kind==='daily'?'practice':'exam'))return fail('This speaking session is unavailable.',429);
+  if(storedSession.completed_at){
+   const prior=(await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=? AND completed_at=?',uid,day,kind==='daily'?'daily-score':kind,storedSession.completed_at))[0];
+   if(!prior)return fail('The session was completed but its saved final result could not be recovered. Contact the site owner.',409);
+   const saved=parse(prior.answers)||{};
+   if(valid.length!==Number(saved.answers||0))return fail('The saved result does not match the submitted speaking evidence.',409);
+   const threshold=kind==='daily'?(await readContent(db())).passBand:WEEKLY_PASS_BAND;
+   const stageResult={band:typeof saved.practiceBand==='number'?saved.practiceBand:null,partScores:saved.partScores||{},criteria:saved.criteria||{},issues:saved.issues||{},durationSeconds:saved.durationSeconds||0,answers:saved.answers||valid.length,passed:!!saved.passed,threshold,label:'Unverified AI practice estimate',message:saved.practiceBand===null?'Insufficient clear audio evidence to score all three speaking parts.':saved.passed?'Practice pass threshold met.':'Review your weaker parts and try again.'};
+   return response({...await state(user),stageResult,recovered:true});
+  }
   const active=await requireStudySession(uid,body.sessionId,kind,day,kind==='daily'?'practice':'exam');
   if(!active)return fail('This session expired or was already completed.',429);
   const context=await learningContext(uid),bank=await allQuestions();
