@@ -48,25 +48,7 @@ export default function AdminConsole({content,revision,bank,api,onSaved}:{conten
     }catch(e){results.push({name,status:'fail',detail:(e as Error).message})}
    }
    results.push({name:'Real device microphone capture',status:'manual',detail:'Use the separate microphone button below and speak during the recording.'});
-   const assessmentFailed=results.some(v=>v.status==='fail'&&(/Real AI feedback generation|Real AI speaking Part [123] audio assessment/.test(v.name)));
-   if(assessmentFailed){
-    try{
-     await api('admin/announcement',{message:'AI speaking assessment is temporarily unavailable. We are working to restore the service as soon as possible.',active:true});
-     results.push({name:'Assessment status announcement',status:'pass',detail:'The current AI assessment outage notice was published on the homepage.'});
-    }catch(error){results.push({name:'Assessment status announcement',status:'manual',detail:'Could not publish the homepage notice automatically: '+(error as Error).message});}
-   }
-   const providerChecksPassed=results.every(v=>v.status!=='fail');
-   if(providerChecksPassed){
-    try{
-     const current=await api('state');
-     const announcement=current.announcement;
-     if(announcement?.active&&/speaking assessment.*transcript.*not working|transcript.*speaking assessment.*not working|AI speaking assessment is temporarily unavailable/i.test(String(announcement.message||''))){
-      await api('admin/announcement',{message:announcement.message,active:false});
-      results.push({name:'Maintenance announcement',status:'pass',detail:'The outdated AI maintenance notice was disabled after all live AI checks passed.'});
-     }
-    }catch(error){results.push({name:'Maintenance announcement',status:'manual',detail:'AI checks passed, but the existing announcement could not be updated automatically. Disable it in Messages.'});}
-   }
-   setLiveChecks(results);setLiveCheckedAt(new Date().toLocaleString());
+      setLiveChecks(results);setLiveCheckedAt(new Date().toLocaleString());
    const count=results.filter(v=>v.status==='pass').length;
    setMessage('Production checks: '+count+' passed; '+results.filter(v=>v.status==='fail').length+' failed. Real microphone is verified separately.');
   }finally{setBusy(false)}
