@@ -412,7 +412,7 @@ async function handler(req:Request){
   if(new Set(b.questionIds).size!==b.questionIds.length||new Set(valid.map(r=>r.questionId)).size!==b.questionIds.length||valid.length!==b.questionIds.length||valid.some(r=>!b.questionIds.includes(r.questionId)))return fail('Each distinct test question needs its own reviewed answer.',409);
   if(study.completed_at){
    const previous=(await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=? AND completed_at=?',uid,bookNumber,sessionMode==='exam'?'book-exam':'book',study.completed_at))[0];
-   if(previous){const saved=parse(previous.answers)||{},threshold=(await readContent(db())).passBand;return response({band:typeof saved.practiceBand==='number'?saved.practiceBand:null,partScores:saved.partScores||{},criteria:saved.criteria||{},issues:saved.issues||{},durationSeconds:saved.durationSeconds||0,answers:saved.answers||valid.length,passed:!!saved.passed,threshold,label:'AI practice estimate',message:saved.passed?'Practice pass threshold met.':'Review your weaker criteria and try the test again.',bookNumber:b.bookNumber,latestBand:typeof saved.practiceBand==='number'?saved.practiceBand:null,bestBand:typeof saved.bestBand==='number'?saved.bestBand:(typeof saved.practiceBand==='number'?saved.practiceBand:null),previousBestBand:typeof saved.previousBestBand==='number'?saved.previousBestBand:null,recovered:true});}
+   if(previous){const saved=parse(previous.answers)||{},threshold=(await readContent(db())).passBand;return response({band:typeof saved.practiceBand==='number'?saved.practiceBand:null,partScores:saved.partScores||{},criteria:saved.criteria||{},issues:saved.issues||{},durationSeconds:saved.durationSeconds||0,answers:saved.answers||valid.length,passed:!!saved.passed,threshold,label:'AI practice estimate',message:saved.passed?'Practice pass threshold met.':'Review your weaker criteria and try the test again.',bookNumber,latestBand:typeof saved.practiceBand==='number'?saved.practiceBand:null,bestBand:typeof saved.bestBand==='number'?saved.bestBand:(typeof saved.practiceBand==='number'?saved.practiceBand:null),previousBestBand:typeof saved.previousBestBand==='number'?saved.previousBestBand:null,recovered:true});}
    return fail('This speaking session was already completed, but its saved final result could not be found. Contact the site owner before repeating the test.',409);
   }
   // Valid, unexpired assessment receipts can safely finish after the session timer.
@@ -426,7 +426,7 @@ async function handler(req:Request){
   const book=buildSpeakingBooks(bank,240)[bookNumber-1];
   if(!book||book.questions.length!==b.questionIds.length||book.questions.some((q,i)=>q.id!==b.questionIds[i]))return fail('This speaking book has changed. Restart with the current question collection.',409);
   const partScores=result.partScores;
-  const mode=b.bookMode||'practice',finishedAt=now();
+  const mode=sessionMode,finishedAt=now();
   const resultRow=JSON.stringify({bookId:book.id,topic:book.topic,practiceBand:result.band,bestBand:lifetimeBestBand,previousBestBand,partScores,criteria:result.criteria,issues:result.issues,durationSeconds:result.durationSeconds,answers:valid.length,passed:result.passed,mode});
   const writes=await db().batch([
    db().prepare('UPDATE study_sessions SET completed_at=? WHERE id=? AND user_id=? AND completed_at IS NULL').bind(finishedAt,b.sessionId,uid),
