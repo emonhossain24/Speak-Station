@@ -56,8 +56,8 @@ export default function AdminConsole({content,revision,bank,api,onSaved}:{conten
  async function testSavedGemini(){
   if(aiConnectionBusy)return;
   setAiConnectionBusy(true);setAiConnectionMessage('Testing the saved AI provider with a real generation request…');
-  try{const result=await api('integration/test',{});setAiTestResult(result);setShowAiTestResult(true);setAiConnectionMessage('AI generation passed. Provider: '+String(result.model||'configured model')+' · Model: '+String(result.model||'—')+'. '+result.corrections+' corrections and '+result.vocabulary+' vocabulary suggestions returned.');await load();}
-  catch(error){setAiConnectionMessage((error as Error).message||'Gemini generation test failed.');}
+  try{const result=await api('integration/test',{});setAiTestResult(result);setShowAiTestResult(true);setAiConnectionMessage('AI generation passed. Provider: '+String(result.provider||'AI')+' · Model: '+String(result.model||'—')+'. '+result.corrections+' corrections and '+result.vocabulary+' vocabulary suggestions returned.');await load();}
+  catch(error){setAiConnectionMessage((error as Error).message||'AI generation test failed.');}
   finally{setAiConnectionBusy(false);}
  }
  async function testSavedTranscription(){
