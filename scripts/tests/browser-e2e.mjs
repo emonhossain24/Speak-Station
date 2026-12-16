@@ -198,7 +198,8 @@ try{
     }
    }
   }
-  await page.locator('.session-side-panel').getByRole('button',{name:/View final result/}).click();
+  // Part 3 assessment should publish the combined result automatically;
+  // the learner must not need a second hidden "View final result" click.
   await page.locator('.modal[role="dialog"] .practice-result').waitFor({state:'visible'});
   assert((await page.locator('.modal[role="dialog"] .practice-result').innerText()).includes('6.0 / 9'));
   for(const part of [1,2,3])assert.equal(assessmentCalls[part],1,'no repeated Part '+part+' assessment');

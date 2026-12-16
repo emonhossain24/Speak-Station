@@ -15,7 +15,7 @@ import {assessSpeakingPart,type PartAnswer} from '../../lib/part-assessment';
 import {transcribeAudio,validAudio,audioMime} from '../../lib/transcription';
 import {z} from 'zod';
 import {assessmentFailureMessage,ProviderFailure} from '../../lib/provider-errors';
-import {aiConfiguration,connectionStatus,encryptCredential,verifyGemini,validateCredentialEncryptionKey} from '../../lib/integration';
+import {aiConfiguration,connectionStatus,encryptCredential,listGeminiModels,validateCredentialEncryptionKey} from '../../lib/integration';
 export const dynamic='force-dynamic';
 const E=()=>env as any;
 const receiptSecret=()=>String(E().PRACTICE_RECEIPT_SECRET||E().CREDENTIAL_ENCRYPTION_KEY||'');
@@ -33,19 +33,65 @@ const parse=(s:any,fallback:any=null)=>{try{return JSON.parse(s)}catch{return fa
 async function rows(sql:string,...args:any[]){return (await db().prepare(sql).bind(...args).all()).results as any[];}
 async function execute(sql:string,...args:any[]){return db().prepare(sql).bind(...args).run();}
 async function runWithGeminiModelFallback<T>(config:any,task:(active:any)=>Promise<T>):Promise<{value:T;config:any;modelRefreshed:boolean}>{
- try{return {value:await task(config),config,modelRefreshed:false};}
- catch(error){
-  if(!(error instanceof ProviderFailure)||![400,403,404].includes(error.httpStatus)||!config.GEMINI_API_KEY)throw error;
-  const model=await verifyGemini(config.GEMINI_API_KEY,[String(config.AI_MODEL||'')]);
-  if(model===config.AI_MODEL)throw error;
-  const refreshed={...config,AI_MODEL:model};
-  const value=await task(refreshed);
+ let candidates=[String(config.AI_MODEL||''),...(Array.isArray(config.AI_FALLBACK_MODELS)?config.AI_FALLBACK_MODELS:[])].filter((model,index,array)=>model&&array.indexOf(model)===index);
+ const attempted=new Set<string>();
+ let lastError:unknown;
+ let refreshed=false;
+ let availableModels:string[]=[];
+ const retryable=(error:unknown)=>error instanceof ProviderFailure&&[400,403,404,429,500,502,503,504].includes(error.httpStatus);
+ const saveWorkingModel=async(model:string,available:string[])=>{
   try{
    const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
-   if(storedRows[0]){const stored=JSON.parse(storedRows[0].value);stored.model=model;stored.checkedAt=now();await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));}
-  }catch(saveError){console.error('[Speak Station model refresh persistence failed]',safeError(saveError));}
-  return {value,config:refreshed,modelRefreshed:true};
+   if(storedRows[0]){
+    const stored=JSON.parse(storedRows[0].value);
+    stored.model=model;
+    stored.models=availableModels.length?availableModels:(available.length?available:[model]);
+    stored.fallbackModels=stored.models.filter((item:string)=>item!==model);
+    stored.checkedAt=now();
+    await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
+   }
+  }catch(saveError){console.error('[Speak Station model fallback persistence failed]',safeError(saveError));}
+ };
+ const tryCandidates=async():Promise<{value:T;config:any;modelRefreshed:boolean}|null>=>{
+  for(const model of candidates){
+   if(attempted.has(model))continue;
+   attempted.add(model);
+   const active={...config,AI_MODEL:model};
+   try{
+    const value=await task(active);
+    if(attempted.size>1||model!==String(config.AI_MODEL||''))await saveWorkingModel(model,candidates);
+    return {value,config:active,modelRefreshed:model!==String(config.AI_MODEL||'')};
+   }catch(error){
+    lastError=error;
+    if(!retryable(error))throw error;
+   }
+  }
+  return null;
+ };
+ // Use the saved/explicit model first. If no fallback list exists, discover
+ // supported models before the first request so a stale primary can recover.
+ if(config.GEMINI_API_KEY&&candidates.length<=1){
+  try{availableModels=await listGeminiModels(config.GEMINI_API_KEY);candidates=[...new Set([...candidates,...availableModels])];refreshed=true;}
+  catch(error){if(!candidates.length)throw error;console.error('[Speak Station Gemini model discovery failed]',safeError(error));}
  }
+ if(!candidates.length)throw new Error('No Gemini text-generation model is configured or available for this API key. Refresh the model list in AI Connection & Diagnostics.');
+ const first=await tryCandidates();
+ if(first)return first;
+ // Saved fallback names can also become stale. Refresh from the exact key once,
+ // then try every newly available model that has not already been attempted.
+ if(config.GEMINI_API_KEY&&!refreshed){
+  try{
+   availableModels=await listGeminiModels(config.GEMINI_API_KEY);
+   refreshed=true;
+   candidates=[...new Set([...candidates,...availableModels])];
+   const recovered=await tryCandidates();
+   if(recovered)return {...recovered,modelRefreshed:true};
+  }catch(error){
+   if(!retryable(error))throw error;
+   lastError=error;
+  }
+ }
+ throw lastError instanceof Error?lastError:new Error('No compatible Gemini model is available.');
 }
 async function allQuestions(){const changes=await rows('SELECT * FROM question_overrides');const map=new Map(questions.map(q=>[q.id,q]));for(const c of changes){if(c.archived)map.delete(c.id);else map.set(c.id,parse(c.data));}return [...map.values()];}
 
@@ -206,18 +252,51 @@ async function handler(req:Request){
    if(key.length<20||key.length>500||/\\s/.test(key))return fail('The Gemini API key format is invalid. Paste the complete key as one continuous string, without spaces or quotation marks.',400);
    body={key};
   }catch(error){return fail('The Gemini key request could not be read. Refresh the Admin page and submit the key again.',400);}
-  let model:string;
-  try{model=await verifyGemini(body.key);}
+  let models:string[]=[];let model:string;
+  try{models=await listGeminiModels(body.key);model=models[0];}
   catch(error){console.error('[Speak Station Gemini key verification]',safeError(error));return fail(error instanceof ProviderFailure?error.message:(error instanceof Error?error.message:'Gemini could not verify this API key. Check the key and Google AI Studio project.'),error instanceof ProviderFailure?error.httpStatus:400);}
   let encrypted:string;
   try{encrypted=await encryptCredential(body.key,encryptionKey);}
   catch(error){console.error('[Speak Station Gemini encryption]',safeError(error));return fail('Gemini key was verified, but encryption failed. Check CREDENTIAL_ENCRYPTION_KEY: it must be Base64-encoded 32 random bytes.',503);}
   const checkedAt=now();
-  try{await execute("INSERT INTO settings (key,value) VALUES ('gemini_connection',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify({encrypted,model,checkedAt}));}
+  try{await execute("INSERT INTO settings (key,value) VALUES ('gemini_connection',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify({encrypted,model,models,fallbackModels:models.filter(item=>item!==model),checkedAt}));}
   catch(error){console.error('[Speak Station Gemini D1 save]',safeError(error));return fail('Gemini key was verified and encrypted, but Cloudflare D1 could not save it. Check the production D1 binding and settings table migration.',503);}
   try{await execute('INSERT INTO audit VALUES (?,?,?,?,?)',crypto.randomUUID(),uid,'integration.connected','Gemini connection verified; key stored encrypted',now());}
   catch(error){console.error('[Speak Station Gemini audit write]',safeError(error));}
-  return response({ok:true,model,checkedAt});
+  return response({ok:true,model,models,checkedAt});
+ }
+ if(path==='integration/models'&&req.method==='POST'){
+  if(!admin)return fail('Only the site owner can refresh AI models.',403);
+  const config=await aiConfiguration(E(),db());
+  if(!config.GEMINI_API_KEY)return fail('Save a Gemini API key before refreshing models.',409);
+  try{
+   const models:string[]=await listGeminiModels(config.GEMINI_API_KEY);
+   const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
+   let selectedModel=models[0];
+   if(storedRows[0]){
+    const stored=parse(storedRows[0].value)||{};
+    stored.models=models;
+    if(!models.includes(String(stored.model||'')))stored.model=models[0];
+    stored.fallbackModels=models.filter((item:string)=>item!==stored.model);
+    stored.checkedAt=now();
+    selectedModel=stored.model;
+    await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
+   }
+   return response({ok:true,models,model:selectedModel});
+  }catch(error){console.error('[Speak Station Gemini model refresh]',safeError(error));return fail(error instanceof Error?error.message:'Unable to refresh Gemini models.',error instanceof ProviderFailure?error.httpStatus:502);}
+ }
+ if(path==='integration/model'&&req.method==='POST'){
+  if(!admin)return fail('Only the site owner can change the AI model.',403);
+  let b:{model:string};try{b=z.object({model:z.string().min(3).max(120)}).parse(await req.json())}catch{return fail('Choose a valid available Gemini model.',400)}
+  const storedRows=await rows("SELECT value FROM settings WHERE key='gemini_connection'");
+  if(!storedRows[0])return fail('Save a Gemini API key before selecting a model.',409);
+  const stored=parse(storedRows[0].value);
+  if(!stored?.encrypted)return fail('The saved Gemini credential is unavailable.',409);
+  const models:string[]=await listGeminiModels(await (async()=>{const config=await aiConfiguration(E(),db());return config.GEMINI_API_KEY||''})());
+  if(!models.includes(b.model))return fail('That model is not available to the saved API key. Refresh the model list and choose an available model.',400);
+  stored.model=b.model;stored.models=models;stored.fallbackModels=models.filter((item:string)=>item!==b.model);stored.checkedAt=now();
+  await execute("UPDATE settings SET value=? WHERE key='gemini_connection'",JSON.stringify(stored));
+  return response({ok:true,model:b.model,models,fallbackModels:stored.fallbackModels});
  }
  if(path==='integration/test'&&req.method==='POST'){
   if(!admin)return fail('Only the site owner can run a connection test.',403);
@@ -262,7 +341,7 @@ async function handler(req:Request){
   if(new Set(ids).size!==ids.length)return fail('Each speaking question must be unique.',400);
   const bank=await allQuestions();
   let assigned:Question[];
-  if(meta.kind==='free'&&!admin){
+  if(meta.kind==='free'){
    if(!meta.bookNumber)return fail('Choose a complete speaking book first.',400);
    const book=buildSpeakingBooks(bank,240)[meta.bookNumber-1];
    if(!book||meta.day!==meta.bookNumber)return fail('This book no longer matches your session.',409);
@@ -283,7 +362,7 @@ async function handler(req:Request){
    }
   }
   const expected=assigned.filter(q=>q.part===meta.part);
-  if(meta.kind==='free'){
+  if(meta.kind==='free'&&!admin){
    const locked=new Set((await activeCooldowns(uid)).map((v:any)=>v.question_id));
    if(expected.some(q=>locked.has(q.id)))return fail('These practice questions are resting for 15 days. Pick a different book.',409);
   }
@@ -327,35 +406,35 @@ async function handler(req:Request){
   const b=z.object({receipts:z.array(z.string().max(4000)).min(3).max(20),questionIds:z.array(z.string().max(100)).min(3).max(20),bookNumber:z.number().int().min(1).max(240).optional(),bookMode:z.enum(['practice','exam']).optional(),sessionId:z.string().uuid()}).parse(await req.json());
   const receipts=await Promise.all(b.receipts.map(v=>proof(v,uid)));if(receipts.some(r=>!r||!r.recorded||!r.reviewed))return fail('Record, assess and review every test answer first.',409);
   const valid=receipts as PracticeReceipt[];
-  const sessionMode=b.bookMode||'practice';
   const study=(await rows('SELECT id,kind,day,mode,expires_at,completed_at FROM study_sessions WHERE id=? AND user_id=?',b.sessionId,uid))[0];
-  if(!study||study.kind!=='free'||study.day!==(b.bookNumber||0)||study.mode!==sessionMode||valid.some(r=>r.sessionId!==b.sessionId))return fail('The speaking results do not belong to this practice session. Reopen the same completed book and try again.',409);
+  const sessionMode=b.bookMode||study?.mode||'practice';
+  const bookNumber=b.bookNumber??study?.day;
+  if(!study||study.kind!=='free'||study.day!==bookNumber||study.mode!==sessionMode||valid.some(r=>r.sessionId!==b.sessionId))return fail('The speaking results do not belong to this practice session. Reopen the same completed book and try again.',409);
   if(new Set(b.questionIds).size!==b.questionIds.length||new Set(valid.map(r=>r.questionId)).size!==b.questionIds.length||valid.length!==b.questionIds.length||valid.some(r=>!b.questionIds.includes(r.questionId)))return fail('Each distinct test question needs its own reviewed answer.',409);
   if(study.completed_at){
-   const previous=(await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=? AND completed_at=?',uid,b.bookNumber,sessionMode==='exam'?'book-exam':'book',study.completed_at))[0];
-   if(previous){const saved=parse(previous.answers)||{},threshold=(await readContent(db())).passBand;return response({band:typeof saved.practiceBand==='number'?saved.practiceBand:null,partScores:saved.partScores||{},criteria:saved.criteria||{},issues:saved.issues||{},durationSeconds:saved.durationSeconds||0,answers:saved.answers||valid.length,passed:!!saved.passed,threshold,label:'AI practice estimate',message:saved.passed?'Practice pass threshold met.':'Review your weaker criteria and try the test again.',bookNumber:b.bookNumber,latestBand:typeof saved.practiceBand==='number'?saved.practiceBand:null,bestBand:typeof saved.bestBand==='number'?saved.bestBand:(typeof saved.practiceBand==='number'?saved.practiceBand:null),previousBestBand:typeof saved.previousBestBand==='number'?saved.previousBestBand:null,recovered:true});}
+   const previous=(await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=? AND completed_at=?',uid,bookNumber,sessionMode==='exam'?'book-exam':'book',study.completed_at))[0];
+   if(previous){const saved=parse(previous.answers)||{},threshold=(await readContent(db())).passBand;return response({band:typeof saved.practiceBand==='number'?saved.practiceBand:null,partScores:saved.partScores||{},criteria:saved.criteria||{},issues:saved.issues||{},durationSeconds:saved.durationSeconds||0,answers:saved.answers||valid.length,passed:!!saved.passed,threshold,label:'AI practice estimate',message:saved.passed?'Practice pass threshold met.':'Review your weaker criteria and try the test again.',bookNumber,latestBand:typeof saved.practiceBand==='number'?saved.practiceBand:null,bestBand:typeof saved.bestBand==='number'?saved.bestBand:(typeof saved.practiceBand==='number'?saved.practiceBand:null),previousBestBand:typeof saved.previousBestBand==='number'?saved.previousBestBand:null,recovered:true});}
    return fail('This speaking session was already completed, but its saved final result could not be found. Contact the site owner before repeating the test.',409);
   }
   // Valid, unexpired assessment receipts can safely finish after the session timer.
   const bank=await allQuestions();if(![1,2,3].every(p=>b.questionIds.some(id=>bank.find(q=>q.id===id)?.part===p)))return fail('A speaking test must include all three parts.',409);
   const threshold=(await readContent(db())).passBand;
   const result=summarizeSpeakingParts(valid,bank.filter(q=>b.questionIds.includes(q.id)),threshold);
-  if(!b.bookNumber)return response(result);
-  const previousRows=await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=?',uid,b.bookNumber,sessionMode==='exam'?'book-exam':'book');
+  const previousRows=await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=?',uid,bookNumber,sessionMode==='exam'?'book-exam':'book');
   const previousBands=previousRows.map((row:any)=>parse(row.answers)?.practiceBand).filter((value:any)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=9) as number[];
   const previousBestBand=previousBands.length?Math.max(...previousBands):null;
   const lifetimeBestBand=result.band===null?previousBestBand:Math.max(previousBestBand??0,result.band);
-  const book=buildSpeakingBooks(bank,240)[b.bookNumber-1];
+  const book=buildSpeakingBooks(bank,240)[bookNumber-1];
   if(!book||book.questions.length!==b.questionIds.length||book.questions.some((q,i)=>q.id!==b.questionIds[i]))return fail('This speaking book has changed. Restart with the current question collection.',409);
   const partScores=result.partScores;
-  const mode=b.bookMode||'practice',finishedAt=now();
+  const mode=sessionMode,finishedAt=now();
   const resultRow=JSON.stringify({bookId:book.id,topic:book.topic,practiceBand:result.band,bestBand:lifetimeBestBand,previousBestBand,partScores,criteria:result.criteria,issues:result.issues,durationSeconds:result.durationSeconds,answers:valid.length,passed:result.passed,mode});
   const writes=await db().batch([
    db().prepare('UPDATE study_sessions SET completed_at=? WHERE id=? AND user_id=? AND completed_at IS NULL').bind(finishedAt,b.sessionId,uid),
-   db().prepare("INSERT INTO tests(id,user_id,milestone,kind,answers,completed_at) SELECT ?,?,?,?,?,? FROM study_sessions WHERE id=? AND user_id=? AND completed_at=?").bind(crypto.randomUUID(),uid,b.bookNumber,mode==='exam'?'book-exam':'book',resultRow,finishedAt,b.sessionId,uid,finishedAt)
+   db().prepare("INSERT INTO tests(id,user_id,milestone,kind,answers,completed_at) SELECT ?,?,?,?,?,? FROM study_sessions WHERE id=? AND user_id=? AND completed_at=?").bind(crypto.randomUUID(),uid,bookNumber,mode==='exam'?'book-exam':'book',resultRow,finishedAt,b.sessionId,uid,finishedAt)
   ]);
   if(!writes[0].meta.changes||!writes[1].meta.changes)return fail('This attempt was already completed.',409);
-  return response({...result,partScores,bookNumber:b.bookNumber,latestBand:result.band,bestBand:lifetimeBestBand,previousBestBand,improved:result.band!==null&&(previousBestBand===null||result.band>previousBestBand)});
+  return response({...result,partScores,bookNumber,latestBand:result.band,bestBand:lifetimeBestBand,previousBestBand,improved:result.band!==null&&(previousBestBand===null||result.band>previousBestBand)});
  }
  if(req.method==='POST'&&path==='complete-stage'){
   const body=z.object({receipts:z.array(z.string().max(4000)).min(1).max(30),sessionId:z.string().uuid()}).parse(await req.json());
@@ -363,19 +442,30 @@ async function handler(req:Request){
   if(receipts.some(r=>!r||!r.recorded||!r.reviewed))return fail('Assess all three speaking parts before completing the exam.',409);
   const valid=receipts as PracticeReceipt[],kind=valid[0].kind,day=valid[0].day;
   if(!['daily','weekly','revision'].includes(kind)||valid.some(r=>r.kind!==kind||r.day!==day||r.sessionId!==body.sessionId))return fail('Assessment receipts do not belong to the same session.',409);
+  const storedSession=(await rows('SELECT id,kind,day,mode,completed_at FROM study_sessions WHERE id=? AND user_id=?',body.sessionId,uid))[0];
+  if(!storedSession||storedSession.kind!==kind||storedSession.day!==day||storedSession.mode!==(kind==='daily'?'practice':'exam'))return fail('This speaking session is unavailable.',429);
+  if(storedSession.completed_at){
+   const prior=(await rows('SELECT answers FROM tests WHERE user_id=? AND milestone=? AND kind=? AND completed_at=?',uid,day,kind==='daily'?'daily-score':kind,storedSession.completed_at))[0];
+   if(!prior)return fail('The session was completed but its saved final result could not be recovered. Contact the site owner.',409);
+   const saved=parse(prior.answers)||{};
+   if(valid.length!==Number(saved.answers||0))return fail('The saved result does not match the submitted speaking evidence.',409);
+   const threshold=kind==='daily'?(await readContent(db())).passBand:WEEKLY_PASS_BAND;
+   const stageResult={band:typeof saved.practiceBand==='number'?saved.practiceBand:null,partScores:saved.partScores||{},criteria:saved.criteria||{},issues:saved.issues||{},durationSeconds:saved.durationSeconds||0,answers:saved.answers||valid.length,passed:!!saved.passed,threshold,label:'Unverified AI practice estimate',message:saved.practiceBand===null?'Insufficient clear audio evidence to score all three speaking parts.':saved.passed?'Practice pass threshold met.':'Review your weaker parts and try again.'};
+   return response({...await state(user),stageResult,recovered:true});
+  }
   const active=await requireStudySession(uid,body.sessionId,kind,day,kind==='daily'?'practice':'exam');
   if(!active)return fail('This session expired or was already completed.',429);
   const context=await learningContext(uid),bank=await allQuestions();
   let assigned:Question[];
   if(kind==='daily'){
-   if(context.stage.type!=='daily'||context.stage.day!==day)return fail('This daily stage is not active.',409);
+   if(!admin&&(context.stage.type!=='daily'||context.stage.day!==day))return fail('This daily stage is not active.',409);
    assigned=dailyQuestions(day,bank);
   }else{
    const exam=context.content.exams.find(t=>t.kind===kind&&t.day===day);
    if(!exam)return fail('This exam is unavailable.',409);
    const previous=await rows('SELECT kind,milestone,answers FROM tests WHERE user_id=?',uid);
    const gate=weeklyGate(previous,kind as 'weekly'|'revision',exam.number);
-   if(!gate.unlocked)return fail(gate.reason,409);
+   if(!admin&&!gate.unlocked)return fail(gate.reason,409);
    if(previous.some(t=>t.kind===kind&&t.milestone===day&&passedTest(t)))return fail('This exam is already passed.',409);
    assigned=stageQuestions(day,kind,bank,context.content,examQuestions);
   }
@@ -421,9 +511,10 @@ async function handler(req:Request){
    if(assigned.length!==(part===1?4:part===2?1:6))return fail('The default question bank is incomplete.',503);
    const evidence:PartAnswer[]=assigned.map(q=>({question:q,transcript:'',duration:4,audio,mime}));
    try{
-    const feedback=await assessSpeakingPart(config,part as 1|2|3,evidence);
+    const checked=await runWithGeminiModelFallback(config,active=>assessSpeakingPart(active,part as 1|2|3,evidence));
+    const feedback=checked.value;
     if(feedback.questionFeedback?.length!==assigned.length||feedback.questionFeedback.some((q,i)=>q.questionId!==assigned[i].id))return fail('The AI response did not preserve every question-to-answer mapping.',502);
-    return response({ok:true,part,questionCount:assigned.length,criteriaCount:Object.keys(feedback.criteria||{}).length,questionMappingVerified:true,model:String(config.AI_MODEL||'configured model'),note:'Real provider + bundled sample audio; no learner score was created or saved.'});
+    return response({ok:true,part,questionCount:assigned.length,criteriaCount:Object.keys(feedback.criteria||{}).length,questionMappingVerified:true,model:String(checked.config.AI_MODEL||'configured model'),modelRefreshed:checked.modelRefreshed,note:'Real provider + bundled sample audio; no learner score was created or saved.'});
    }catch(e){console.error('[Speak Station AI request failed] ',safeError(e));return fail(assessmentFailureMessage(e),502)}
   }
   if(req.method==='GET'&&path==='admin/diagnostics'){

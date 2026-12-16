@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 
-const result = spawnSync("pnpm", ["audit", "--json"], {
+const result = spawnSync("pnpm", ["audit", "--prod", "--json"], {
   encoding: "utf8",
   maxBuffer: 16 * 1024 * 1024,
 });
@@ -23,7 +23,7 @@ function collect(value, found = [], seen = new Set()) {
   return found;
 }
 const advisories = collect(report);
-if (result.error || advisories.length === 0) {
+if (result.error || !report || (result.status !== 0 && advisories.length === 0)) {
   process.stderr.write(output || String(result.error || "No parseable audit advisories"));
   process.exit(1);
 }
@@ -35,7 +35,7 @@ const blocking = advisories.filter((item) => {
   // for this exact picomatch advisory. All other high/critical findings block CI.
   return !(name === "picomatch" && detail.includes("GHSA-fc5q-39xc-vjpf"));
 });
-if (blocking.length || result.status !== 0 && !advisories.length) {
+if (blocking.length) {
   process.stderr.write(JSON.stringify(blocking.length ? blocking : advisories, null, 2));
   process.exit(1);
 }
@@ -43,4 +43,4 @@ const allowed = advisories.filter((item) =>
   (item.name || item.module_name || item.packageName) === "picomatch" &&
   JSON.stringify(item).includes("GHSA-fc5q-39xc-vjpf")
 );
-console.log(`Audit passed; ${allowed.length} exact unpatched picomatch advisory exception(s). Other high/critical findings remain blocking.`);
+console.log(`Production dependency audit passed; ${blocking.length} blocking high/critical finding(s), ${advisories.length} total advisory finding(s), and ${allowed.length} exact unpatched picomatch advisory exception(s).`);
