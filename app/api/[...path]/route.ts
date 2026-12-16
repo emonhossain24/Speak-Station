@@ -33,7 +33,21 @@ const parse=(s:any,fallback:any=null)=>{try{return JSON.parse(s)}catch{return fa
 async function rows(sql:string,...args:any[]){return (await db().prepare(sql).bind(...args).all()).results as any[];}
 async function execute(sql:string,...args:any[]){return db().prepare(sql).bind(...args).run();}
 async function runWithGeminiModelFallback<T>(config:any,task:(active:any)=>Promise<T>):Promise<{value:T;config:any;modelRefreshed:boolean}>{
- const candidates=[String(config.AI_MODEL||'gemini-3.5-flash-lite'),...(Array.isArray(config.AI_FALLBACK_MODELS)?config.AI_FALLBACK_MODELS:[])].filter((model,index,array)=>model&&array.indexOf(model)===index);
+ const configured=String(config.AI_MODEL||'');
+ let candidates=[configured,...(Array.isArray(config.AI_FALLBACK_MODELS)?config.AI_FALLBACK_MODELS:[])].filter((model,index,array)=>model&&array.indexOf(model)===index);
+ // Cloudflare GEMINI_API_KEY secrets may not have a saved model list. Discover
+ // models supported by this exact key instead of relying on a retired hard-coded
+ // default model; retain the configured model first when one was explicitly set.
+ if(config.GEMINI_API_KEY&&candidates.length<=1){
+  try{
+   const available=await listGeminiModels(config.GEMINI_API_KEY);
+   candidates=[...new Set([...candidates,...available])];
+  }catch(error){
+   if(!candidates.length)throw error;
+   console.error('[Speak Station Gemini model discovery failed]',safeError(error));
+  }
+ }
+ if(!candidates.length)throw new Error('No Gemini text-generation model is configured or available for this API key. Refresh the model list in AI Connection & Diagnostics.');
  let lastError:unknown;
  for(let index=0;index<candidates.length;index++){
   const model=candidates[index],active={...config,AI_MODEL:model};
