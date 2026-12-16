@@ -499,9 +499,10 @@ async function handler(req:Request){
    if(assigned.length!==(part===1?4:part===2?1:6))return fail('The default question bank is incomplete.',503);
    const evidence:PartAnswer[]=assigned.map(q=>({question:q,transcript:'',duration:4,audio,mime}));
    try{
-    const feedback=await assessSpeakingPart(config,part as 1|2|3,evidence);
+    const checked=await runWithGeminiModelFallback(config,active=>assessSpeakingPart(active,part as 1|2|3,evidence));
+    const feedback=checked.value;
     if(feedback.questionFeedback?.length!==assigned.length||feedback.questionFeedback.some((q,i)=>q.questionId!==assigned[i].id))return fail('The AI response did not preserve every question-to-answer mapping.',502);
-    return response({ok:true,part,questionCount:assigned.length,criteriaCount:Object.keys(feedback.criteria||{}).length,questionMappingVerified:true,model:String(config.AI_MODEL||'configured model'),note:'Real provider + bundled sample audio; no learner score was created or saved.'});
+    return response({ok:true,part,questionCount:assigned.length,criteriaCount:Object.keys(feedback.criteria||{}).length,questionMappingVerified:true,model:String(checked.config.AI_MODEL||'configured model'),modelRefreshed:checked.modelRefreshed,note:'Real provider + bundled sample audio; no learner score was created or saved.'});
    }catch(e){console.error('[Speak Station AI request failed] ',safeError(e));return fail(assessmentFailureMessage(e),502)}
   }
   if(req.method==='GET'&&path==='admin/diagnostics'){
