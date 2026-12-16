@@ -62,7 +62,7 @@ export default function AdminConsole({content,revision,bank,api,onSaved}:{conten
  }
  async function testSavedTranscription(){
   if(aiConnectionBusy)return;
-  setAiConnectionBusy(true);setAiConnectionMessage('Testing the configured AI provider's audio transcription…');
+  setAiConnectionBusy(true);setAiConnectionMessage("Testing the configured AI provider's audio transcription…");
   try{const sample=await fetch('/transcription-check.wav',{cache:'no-store'});if(!sample.ok)throw Error('The bundled audio test sample could not load.');const form=new FormData();form.append('audio',new Blob([await sample.arrayBuffer()],{type:'audio/wav'}),'transcription-check.wav');form.append('language','auto');const result=await api('transcribe',form);if(!result.transcript?.trim())throw Error('The configured AI provider returned an empty transcript.');setAiConnectionMessage('Audio transcription passed. Recognised text: '+result.transcript);}
   catch(error){setAiConnectionMessage((error as Error).message||'Audio transcription test failed.');}
   finally{setAiConnectionBusy(false);}
