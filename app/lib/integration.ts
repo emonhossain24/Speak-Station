@@ -28,27 +28,46 @@ async function savedConnection(env:any,db:D1Database):Promise<{key?:string;model
 }
 export async function aiConfiguration(env:any,db:D1Database){
  const saved=await savedConnection(env,db);
- if(saved?.key)return {...env,AI_PROVIDER:'gemini',GEMINI_API_KEY:saved.key,AI_MODEL:saved.model||env.AI_MODEL,AI_FALLBACK_MODELS:(saved.fallbackModels||[]).filter(model=>model!==saved.model)};
- if(env.GEMINI_API_KEY)return {...env,AI_PROVIDER:'gemini'};
+ const preferences=await db.prepare("SELECT key,value FROM settings WHERE key IN ('gemini_model','gemini_models')").bind().all();
+ const prefs=new Map((preferences.results||[]).map((row:any)=>[row.key,row.value]));
+ const selected=String(prefs.get('gemini_model')||'');
+ if(saved?.key)return {...env,AI_PROVIDER:'gemini',GEMINI_API_KEY:saved.key,AI_MODEL:saved.model||selected||env.AI_MODEL,AI_FALLBACK_MODELS:(saved.fallbackModels||[]).filter(model=>model!==(saved.model||selected))};
+ if(env.GEMINI_API_KEY)return {...env,AI_PROVIDER:'gemini',AI_MODEL:selected||env.AI_MODEL,AI_FALLBACK_MODELS:parseModelList(prefs.get('gemini_models'),selected)};
+ if(env.OPENAI_API_KEY)return {...env,AI_PROVIDER:'openai',AI_MODEL:env.OPENAI_MODEL||'gpt-4.1-mini'};
  return env;
 }
+function parseModelList(value:unknown,selected:string):string[]{try{const parsed=JSON.parse(String(value||'[]'));return Array.isArray(parsed)?parsed.filter((item:any)=>typeof item==='string'&&item!==selected):[]}catch{return [];}}
 export async function connectionStatus(env:any,db:D1Database){
  const saved=await savedConnection(env,db);
- if(saved?.key)return {configured:true,provider:'gemini',model:saved.model||env.AI_MODEL||null,models:saved.models?.length?saved.models:(saved.model?[saved.model]:[]),fallbackModels:saved.fallbackModels||[],checkedAt:saved.checkedAt||null,source:'secure_connection'};
- if(env.GEMINI_API_KEY)return {configured:true,provider:'gemini',model:env.AI_MODEL||null,checkedAt:null,source:'cloudflare_secret'};
- if(env.OPENAI_API_KEY)return {configured:false,provider:'openai',model:env.AI_MODEL||null,checkedAt:null,source:'cloudflare_secret',reason:'An OpenAI key is present, but complete Part 1, Part 2 and Part 3 audio assessments currently require a Gemini API key. Connect Gemini in AI Connection & Diagnostics.'};
- return {configured:false,provider:null,model:null,checkedAt:null,source:'missing',reason:saved?.unavailable||'This Cloudflare environment has no saved Gemini connection or GEMINI_API_KEY Secret. A prior separate deployment does not automatically transfer its encrypted key.'};
+ const preferences=await db.prepare("SELECT key,value FROM settings WHERE key IN ('gemini_model','gemini_models')").bind().all();
+ const prefs=new Map((preferences.results||[]).map((row:any)=>[row.key,row.value]));
+ const selected=String(prefs.get('gemini_model')||'');
+ const cachedModels=parseModelList(prefs.get('gemini_models'),selected);
+ if(saved?.key){const model=saved.model||selected||env.AI_MODEL||null;const models=saved.models?.length?saved.models:(cachedModels.length?cachedModels:(model?[model]:[]));return {configured:true,provider:'gemini',model,models,fallbackModels:models.filter(item=>item!==model),checkedAt:saved.checkedAt||null,source:'secure_connection'};}
+ if(env.GEMINI_API_KEY)return {configured:true,provider:'gemini',model:selected||env.AI_MODEL||null,models:cachedModels,fallbackModels:cachedModels.filter(item=>item!==(selected||env.AI_MODEL)),checkedAt:null,source:'cloudflare_secret'};
+ if(env.OPENAI_API_KEY)return {configured:false,provider:'openai',model:env.OPENAI_MODEL||'gpt-4.1-mini',models:[],fallbackModels:[],checkedAt:null,source:'cloudflare_secret',reason:'An OpenAI key is present, but Speak Station currently uses Gemini for speech transcription and complete Part 1, Part 2 and Part 3 audio assessments. Save a Gemini API key in AI Connection & Diagnostics.'};
+ return {configured:false,provider:null,model:null,models:[],fallbackModels:[],checkedAt:null,source:'missing',reason:saved?.unavailable||'This Cloudflare environment has no saved Gemini connection or GEMINI_API_KEY Secret. A prior separate deployment does not automatically transfer its encrypted key.'};
 }
 export async function listGeminiModels(key:string):Promise<string[]>{
- const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models',{redirect:'manual',headers:{'x-goog-api-key':key},signal:AbortSignal.timeout(20000)});
- if(!res.ok)throw await providerFailure(res,'Gemini');
- const value:any=await res.json();
- const candidates=(value.models||[]).filter((model:any)=>(model.supportedGenerationMethods||[]).includes('generateContent')&&/^models\/gemini-/.test(model.name)&&!/(image|tts|live|embed|thinking|cyber|robot|computer|agent|audio|veo)/.test(model.name));
- const version=(name:string)=>Number(name.match(/gemini-(\d+(?:\.\d+)?)/)?.[1]||0);
- const rank=(name:string)=>(!/(preview|experimental)/.test(name)?100000:0)+(/flash-lite/.test(name)?3000:/flash/.test(name)?2000:/pro/.test(name)?1000:0)+version(name)*10;
- candidates.sort((a:any,b:any)=>rank(b.name)-rank(a.name));
+ const all:any[]=[];
+ let pageToken='';
+ for(let page=0;page<10;page++){
+  const url=new URL('https://generativelanguage.googleapis.com/v1beta/models');
+  url.searchParams.set('pageSize','1000');
+  if(pageToken)url.searchParams.set('pageToken',pageToken);
+  const res=await fetch(url.toString(),{redirect:'manual',headers:{'x-goog-api-key':key},signal:AbortSignal.timeout(20000)});
+  if(!res.ok)throw await providerFailure(res,'Gemini');
+  const value:any=await res.json();
+  all.push(...(Array.isArray(value.models)?value.models:[]));
+  pageToken=String(value.nextPageToken||'');
+  if(!pageToken)break;
+ }
+ const candidates=all.filter((model:any)=>(model.supportedGenerationMethods||[]).includes('generateContent')&&/^models\/gemini-/i.test(String(model.name||''))&&!/(image|tts|live|embed|veo)/i.test(String(model.name||'')));
+ const version=(name:string)=>Number(name.match(/gemini-(\d+(?:\.\d+)?)/i)?.[1]||0);
+ const rank=(name:string)=>(!/(preview|experimental)/i.test(name)?100000:0)+(/flash-lite/i.test(name)?3000:/flash/i.test(name)?2000:/pro/i.test(name)?1000:0)+version(name)*10;
+ candidates.sort((a:any,b:any)=>rank(String(b.name))-rank(String(a.name)));
  const models:string[]=[...new Set<string>(candidates.map((model:any):string=>String(model.name).replace(/^models\//,'')))];
- if(!models.length)throw new Error('Google accepted the API key, but this project has no available Gemini text-generation model with generateContent support. Check Google AI Studio model access and API enablement.');
+ if(!models.length)throw new Error('Google accepted the API key, but no Gemini model with generateContent support was returned. Check Google AI Studio model access and Generative Language API enablement.');
  return models;
 }
 export async function verifyGemini(key:string,excludeModels:string[]=[]){
